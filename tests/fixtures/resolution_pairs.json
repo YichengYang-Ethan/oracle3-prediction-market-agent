@@ -1,0 +1,687 @@
+{
+  "description": "Hand-labelled Kalshi/Polymarket data for oracle3.market.resolution. Live entries are trimmed copies of public, unauthenticated, read-only market data (fetch date and URLs on each entry); synthetic entries are minimal and marked. In \"pairs\", \"expected\" lists every mismatch that must be reported and any other field must be absent; \"terms\" lists the extracted values per venue. A pair is either \"matched_yes\" (both YES outcomes are the same proposition) or \"rule_extraction_example\" (the YES outcomes differ, see \"outcome_mapping\"; only the rule text is compared). In \"markets\", \"terms\" are the values extracted from one live market whose full rules must not produce false positives.",
+  "pairs": [
+    {
+      "id": "sept-unemployment",
+      "case": "revisions and cut-off",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "sources": {
+        "kalshi": "https://api.elections.kalshi.com/trade-api/v2/markets/KXU3-26SEP-T3.8",
+        "polymarket": "https://gamma-api.polymarket.com/events?slug=september-unemployment-rate-2026"
+      },
+      "note": "Polymarket endDate is 08:30Z but its rules give 8:30 AM ET (12:30Z); Kalshi closes at 12:29Z. Source and cut-off agree once the rule text is used.",
+      "kalshi": {
+        "ticker": "KXU3-26SEP-T3.8",
+        "close_time": "2026-10-02T12:29:00Z",
+        "rules_primary": "If the seasonally adjusted unemployment rate (U-3) reported by the Bureau of Labor Statistics in the Employment Situation Report is above 3.8% in September 2026, then the market resolves to Yes.",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "4217153",
+        "end_date": "2026-10-02T08:30:00Z",
+        "resolution_source": "https://www.bls.gov/bls/news-release/empsit.htm",
+        "rules": "This market will resolve according to the seasonally adjusted unemployment rate (total unemployed, as a percent of the civilian labor force, official unemployment rate denoted as U-3) reported by the Bureau of Labor Statistics in the Employment Situation Report for September 2026.\n\nThe resolution source for this market is the Monthly Employment Situation Report, published by the BLS every month at https://www.bls.gov/bls/news-release/empsit.htm, specifically the U-3 measure in Table A-15 for the month in question.\n\nThe relevant data release is scheduled for October 2, 2026, at 8:30 AM ET. This market will resolve as soon as the relevant data is issued. Any revisions to the data after the first release will not count toward this market's resolution.\n\nIf no data for the specified month is released by the date the next month's data is scheduled to be released, this market will resolve based on data from the last available month.\n\nNote: the resolution source for this market reports unemployment to one decimal point. Thus, this is the level of precision that will be used when resolving the market."
+      },
+      "expected": [
+        {
+          "field": "ties",
+          "kind": "one_side_unspecified",
+          "kalshi": "strict",
+          "polymarket": "unspecified"
+        },
+        {
+          "field": "delay",
+          "kind": "one_side_unspecified",
+          "kalshi": "unspecified",
+          "polymarket": "prior_period"
+        },
+        {
+          "field": "revisions",
+          "kind": "one_side_unspecified",
+          "kalshi": "unspecified",
+          "polymarket": "first_release"
+        }
+      ],
+      "pair_kind": "rule_extraction_example",
+      "outcome_mapping": "Kalshi YES = unemployment rate above 3.8%. Polymarket YES = \"Will the September 2026 unemployment rate be ≤3.8%?\", the complementary proposition. The boundary is consistent (above vs at or below) but is stated in the Polymarket question, not its rules, so the rules compare as one-sided.",
+      "terms": {
+        "kalshi": {
+          "source": "bls.gov",
+          "cutoff": "2026-10-02T12:29:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "field"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "2026-10-02T12:30:00Z",
+          "ties": "unspecified",
+          "delay": "prior_period",
+          "revisions": "first_release",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "nov-cpi",
+      "case": "delay",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "sources": {
+        "kalshi": "https://api.elections.kalshi.com/trade-api/v2/markets/KXCPI-26NOV-T-0.3",
+        "polymarket": "https://gamma-api.polymarket.com/events?slug=november-inflation-us-monthly"
+      },
+      "note": "Kalshi extends expiry after a shutdown; Polymarket lets the market stay open until the next release, then falls back to the prior month. Kalshi names no agency in the supplied market payload (only \"Source Agency\"), but its KXCPI series metadata (https://api.elections.kalshi.com/trade-api/v2/series/KXCPI, fetched 2026-12-06) lists the Bureau of Labor Statistics. The source gap is a payload gap, not a rule difference.",
+      "kalshi": {
+        "ticker": "KXCPI-26NOV-T-0.3",
+        "close_time": "2026-12-10T13:29:00Z",
+        "rules_primary": "If the Consumer Price Index (CPI) increases by more than -0.3% (single-decimal) in November 2026, then the market resolves to Yes.",
+        "rules_secondary": "The market will always close at 8:29 AM ET on the scheduled day of the data release (December 10, 2026). Please note: the Expiration Value is the single-decimal value published at the Source Agency. In the case of a delay in data caused by a federal government shutdown impacting the reliability of the Source Agency, the market’s latest Expiration Date will be extended to the sooner of the release of the Underlying or six months after the end of the government shutdown."
+      },
+      "polymarket": {
+        "market_id": "7001284",
+        "end_date": "2026-12-11T04:59:00Z",
+        "resolution_source": "https://www.bls.gov/bls/news-release/cpi.htm",
+        "rules": "This is a market about the one-month percent change in the seasonally adjusted Consumer Price Index for All Urban Consumers (CPI-U) published by the Bureau of Labor Statistics (BLS).\n\nThis market will resolve to the one-month percent change in the seasonally adjusted Consumer Price Index for All Urban Consumers (CPI-U) in November 2026 according to the monthly BLS report.\n\nThe resolution source for this market will be the BLS Consumer Price Index report released for November 2026 (https://www.bls.gov/bls/news-release/cpi.htm), currently scheduled to be released on December 10, 2026, at 8:30 AM ET. Resolution of this market will take place upon release of the aforementioned data.\n\nNote: the resolution source for this market will be the official monthly Consumer Price Index for All Urban Consumers (CPI-U) which BLS reports to one decimal point (e.g. 0.4%). Thus, this is the level of precision that will be used when resolving the market.\n\nIf the BLS does not release the relevant figures on the scheduled date, this market may remain open up until the scheduled release time of the next CPI report (https://www.bls.gov/schedule). If the information is not released by that time, this market will resolve according to the figures of the most recent previous month with available data."
+      },
+      "expected": [
+        {
+          "field": "source",
+          "kind": "one_side_unspecified",
+          "kalshi": "unspecified",
+          "polymarket": "bls.gov"
+        },
+        {
+          "field": "ties",
+          "kind": "one_side_unspecified",
+          "kalshi": "strict",
+          "polymarket": "unspecified"
+        },
+        {
+          "field": "delay",
+          "kind": "differs",
+          "kalshi": "extended_expiry",
+          "polymarket": "extended_expiry,prior_period"
+        }
+      ],
+      "pair_kind": "rule_extraction_example",
+      "outcome_mapping": "Kalshi YES = CPI change more than -0.3%. Polymarket YES = \"Will November 2026 CPI MoM be -0.3% or lower?\", the complementary proposition. The boundary is stated in the Polymarket question, not its rules.",
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "2026-12-10T13:29:00Z",
+          "ties": "strict",
+          "delay": "extended_expiry",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "2026-12-10T13:30:00Z",
+          "ties": "unspecified",
+          "delay": "extended_expiry,prior_period",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "nov-payrolls",
+      "case": "ties",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "sources": {
+        "kalshi": "https://api.elections.kalshi.com/trade-api/v2/markets/KXPAYROLLS-26NOV-T150000",
+        "polymarket": "https://gamma-api.polymarket.com/events?slug=how-many-jobs-added-in-november-2026"
+      },
+      "note": "Kalshi is strict \"above X\"; Polymarket sends an exact boundary to the higher bracket. Kalshi has no date in its close sentence, so its close_time field is used.",
+      "kalshi": {
+        "ticker": "KXPAYROLLS-26NOV-T150000",
+        "close_time": "2026-12-04T13:29:00Z",
+        "rules_primary": "If the increase in total non-farm payroll employment is above 150000 as reported by the Bureau of Labor Statistics Monthly Employment Situation Report for the month of November 2026, then the market resolves to Yes.",
+        "rules_secondary": "The market closes at 8:29 AM ET on the expected date of the data release."
+      },
+      "polymarket": {
+        "market_id": "6937546",
+        "end_date": "2026-12-04T13:30:00Z",
+        "resolution_source": "https://www.bls.gov/bls/newsrels.htm",
+        "rules": "This market will resolve according to the change in the total nonfarm payroll employment reported by the BLS \"Employment Situation Summary\" for November 2026, scheduled to be released on December 4, 2026, at 8:30 AM ET.\n\nIf the reported value falls exactly between two brackets, then this market will resolve to the higher range bracket. \n\nIf no data for the specified month is released by the date the next month's data is scheduled to be released, this market will resolve based on data from the last available month.\n\nThe BLS \"Employment Situation Summary\" may be found here: https://www.bls.gov/bls/newsrels.htm"
+      },
+      "expected": [
+        {
+          "field": "ties",
+          "kind": "differs",
+          "kalshi": "strict",
+          "polymarket": "higher_bracket"
+        },
+        {
+          "field": "delay",
+          "kind": "one_side_unspecified",
+          "kalshi": "unspecified",
+          "polymarket": "prior_period"
+        }
+      ],
+      "pair_kind": "matched_yes",
+      "outcome_mapping": "Kalshi YES = payrolls above 150000. Polymarket YES = \"Will the US add at least 150k jobs in November?\", the same direction; the boundary differs (strict vs inclusive) in the question, while the rules differ on exact-boundary brackets.",
+      "terms": {
+        "kalshi": {
+          "source": "bls.gov",
+          "cutoff": "2026-12-04T13:29:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "field"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "2026-12-04T13:30:00Z",
+          "ties": "higher_bracket",
+          "delay": "prior_period",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "agree-all-stated",
+      "case": "agreeing pair",
+      "provenance": "synthetic",
+      "note": "Every term stated on both sides and equal.",
+      "kalshi": {
+        "ticker": "SYN-AGREE-1",
+        "close_time": "2026-10-02T12:29:00Z",
+        "rules_primary": "If the unemployment rate reported by the Bureau of Labor Statistics is above 4.0% for September 2026, the market resolves to Yes.",
+        "rules_secondary": "The market closes at 8:29 AM ET on October 2, 2026. Revisions after the first release do not count. If the release is delayed, the market resolves using data from the last available month."
+      },
+      "polymarket": {
+        "market_id": "syn-agree-1",
+        "end_date": "2026-10-02T12:30:00Z",
+        "resolution_source": "https://www.bls.gov/bls/news-release/empsit.htm",
+        "rules": "Resolves Yes if the rate is above 4.0%. The data is scheduled for October 2, 2026, at 8:30 AM ET. Revisions after the first release will not count. If no data is released, the market will resolve on the last available month."
+      },
+      "expected": [],
+      "terms": {
+        "kalshi": {
+          "source": "bls.gov",
+          "cutoff": "2026-10-02T12:29:00Z",
+          "ties": "strict",
+          "delay": "prior_period",
+          "revisions": "first_release",
+          "cutoff_from": "rules"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "2026-10-02T12:30:00Z",
+          "ties": "strict",
+          "delay": "prior_period",
+          "revisions": "first_release",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "agree-time-zones",
+      "case": "agreeing pair",
+      "provenance": "synthetic",
+      "note": "ET wording on one side and UTC wording on the other for the same instant.",
+      "kalshi": {
+        "ticker": "SYN-AGREE-2",
+        "close_time": "2026-12-10T13:29:00Z",
+        "rules_primary": "If CPI increases by more than 0.2% in November 2026, the market resolves to Yes.",
+        "rules_secondary": "The market closes at 8:29 AM ET on December 10, 2026."
+      },
+      "polymarket": {
+        "market_id": "syn-agree-2",
+        "end_date": "2026-12-10T13:30:00Z",
+        "resolution_source": "",
+        "rules": "Resolves Yes if CPI rises by more than 0.2%. Release is scheduled for December 10, 2026, at 1:30 PM UTC."
+      },
+      "expected": [],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "2026-12-10T13:29:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        },
+        "polymarket": {
+          "source": "unspecified",
+          "cutoff": "2026-12-10T13:30:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "cutoff-differs",
+      "case": "cut-off mismatch",
+      "provenance": "synthetic",
+      "note": "Same release day, different stated cut-off times (3.5 hours apart).",
+      "kalshi": {
+        "ticker": "SYN-CUT-1",
+        "close_time": "2026-10-02T12:29:00Z",
+        "rules_primary": "If the rate is above 4.0%, the market resolves to Yes.",
+        "rules_secondary": "The market closes at 8:29 AM ET on October 2, 2026."
+      },
+      "polymarket": {
+        "market_id": "syn-cut-1",
+        "end_date": "2026-10-02T20:00:00Z",
+        "resolution_source": "",
+        "rules": "Resolves Yes if the rate is above 4.0%. Resolution uses the figure published by 4:00 PM ET on October 2, 2026."
+      },
+      "expected": [
+        {
+          "field": "cutoff",
+          "kind": "differs",
+          "kalshi": "2026-10-02T12:29:00Z",
+          "polymarket": "2026-10-02T20:00:00Z"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "2026-10-02T12:29:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        },
+        "polymarket": {
+          "source": "unspecified",
+          "cutoff": "2026-10-02T20:00:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "rules"
+        }
+      }
+    },
+    {
+      "id": "source-differs",
+      "case": "source mismatch",
+      "provenance": "synthetic",
+      "note": "Different agencies on each side; Polymarket has no end date.",
+      "kalshi": {
+        "ticker": "SYN-SRC-1",
+        "close_time": "2026-10-02T12:29:00Z",
+        "rules_primary": "If the rate published by the Bureau of Economic Analysis is above 4.0%, the market resolves to Yes.",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "syn-src-1",
+        "end_date": "",
+        "resolution_source": "https://www.bls.gov/news.release/empsit.toc.htm",
+        "rules": "Resolves Yes if the rate is above 4.0%."
+      },
+      "expected": [
+        {
+          "field": "source",
+          "kind": "differs",
+          "kalshi": "bea.gov",
+          "polymarket": "bls.gov"
+        },
+        {
+          "field": "cutoff",
+          "kind": "one_side_unspecified",
+          "kalshi": "2026-10-02T12:29:00Z",
+          "polymarket": "unspecified"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "bea.gov",
+          "cutoff": "2026-10-02T12:29:00Z",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "field"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "source-url-differs",
+      "case": "source mismatch via link",
+      "provenance": "synthetic",
+      "note": "Kalshi names a site in its rules, Polymarket sets resolution_source to another.",
+      "kalshi": {
+        "ticker": "SYN-URL-1",
+        "close_time": "",
+        "rules_primary": "If the value published at https://www.nasdaq.com/market-activity is above 100, the market resolves to Yes.",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "syn-url-1",
+        "end_date": "",
+        "resolution_source": "https://www.bls.gov/news.release/empsit.toc.htm",
+        "rules": "Resolves Yes if the value is above 100."
+      },
+      "expected": [
+        {
+          "field": "source",
+          "kind": "differs",
+          "kalshi": "nasdaq.com",
+          "polymarket": "bls.gov"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "nasdaq.com",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "revisions-differ",
+      "case": "revisions mismatch (both stated)",
+      "provenance": "synthetic",
+      "note": "Both sides state a revision rule and they conflict.",
+      "kalshi": {
+        "ticker": "SYN-REV-1",
+        "close_time": "",
+        "rules_primary": "If the figure is above 200000, the market resolves to Yes.",
+        "rules_secondary": "The final revised figure published by the Bureau of Labor Statistics is used."
+      },
+      "polymarket": {
+        "market_id": "syn-rev-1",
+        "end_date": "",
+        "resolution_source": "https://www.bls.gov/bls/newsrels.htm",
+        "rules": "Resolves Yes if the figure is above 200000. Any revisions after the first release will not count."
+      },
+      "expected": [
+        {
+          "field": "revisions",
+          "kind": "differs",
+          "kalshi": "revised",
+          "polymarket": "first_release"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "bls.gov",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "revised",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "first_release",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "cancel-vs-prior-period",
+      "case": "cancellation mismatch",
+      "provenance": "synthetic",
+      "note": "Kalshi voids on cancellation; Polymarket falls back to the prior period.",
+      "kalshi": {
+        "ticker": "SYN-CAN-1",
+        "close_time": "",
+        "rules_primary": "If the figure is above 200000, the market resolves to Yes.",
+        "rules_secondary": "If the release is cancelled the market is voided."
+      },
+      "polymarket": {
+        "market_id": "syn-can-1",
+        "end_date": "",
+        "resolution_source": "https://www.bls.gov/bls/newsrels.htm",
+        "rules": "Resolves Yes if the figure is above 200000. If no data is released, the market will resolve on the last available month."
+      },
+      "expected": [
+        {
+          "field": "source",
+          "kind": "one_side_unspecified",
+          "kalshi": "unspecified",
+          "polymarket": "bls.gov"
+        },
+        {
+          "field": "delay",
+          "kind": "differs",
+          "kalshi": "void",
+          "polymarket": "prior_period"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "void",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "bls.gov",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "prior_period",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "inclusive-vs-strict",
+      "case": "boundary mismatch (both stated)",
+      "provenance": "synthetic",
+      "note": "Kalshi counts the boundary, Polymarket does not.",
+      "kalshi": {
+        "ticker": "SYN-INC-1",
+        "close_time": "",
+        "rules_primary": "If the rate is at or above 4.0%, the market resolves to Yes.",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "syn-inc-1",
+        "end_date": "",
+        "resolution_source": "",
+        "rules": "Resolves Yes if the rate is above 4.0%."
+      },
+      "expected": [
+        {
+          "field": "ties",
+          "kind": "differs",
+          "kalshi": "inclusive",
+          "polymarket": "strict"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "inclusive",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "lower-bracket",
+      "case": "boundary mismatch (both stated)",
+      "provenance": "synthetic",
+      "note": "Polymarket sends an exact boundary to the lower bracket.",
+      "kalshi": {
+        "ticker": "SYN-LOW-1",
+        "close_time": "",
+        "rules_primary": "If the value is above 100, the market resolves to Yes.",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "syn-low-1",
+        "end_date": "",
+        "resolution_source": "",
+        "rules": "If the value falls exactly between two brackets, it resolves to the lower bracket."
+      },
+      "expected": [
+        {
+          "field": "ties",
+          "kind": "differs",
+          "kalshi": "strict",
+          "polymarket": "lower_bracket"
+        }
+      ],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "strict",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "lower_bracket",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    },
+    {
+      "id": "fully-unspecified",
+      "case": "no stated terms",
+      "provenance": "synthetic",
+      "note": "Neither side states any of the five terms; the result is empty, not a verified match.",
+      "kalshi": {
+        "ticker": "SYN-NONE-1",
+        "close_time": "",
+        "rules_primary": "Will the team win the final?",
+        "rules_secondary": ""
+      },
+      "polymarket": {
+        "market_id": "syn-none-1",
+        "end_date": "",
+        "resolution_source": "",
+        "rules": "Resolves Yes if the team wins the final."
+      },
+      "expected": [],
+      "terms": {
+        "kalshi": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "unspecified",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        },
+        "polymarket": {
+          "source": "unspecified",
+          "cutoff": "unspecified",
+          "ties": "unspecified",
+          "delay": "unspecified",
+          "revisions": "unspecified",
+          "cutoff_from": "unspecified"
+        }
+      }
+    }
+  ],
+  "markets": [
+    {
+      "id": "kalshi-nyc-high-60-61",
+      "venue": "kalshi",
+      "case": "bracket market: \"exempt from the above\" and \"between 60-61°\" are not a strict threshold; delay is held expiry then fair price",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "source": "https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHNY-26DEC06-B60.5",
+      "market": {
+        "ticker": "KXHIGHNY-26DEC06-B60.5",
+        "close_time": "2026-12-07T06:00:00Z",
+        "rules_primary": "If the maximum temperature recorded at New York City (CLINYC) for Dec 6, 2026, is between 60-61° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+        "rules_secondary": "Not all weather data is the same. While checking a source like AccuWeather or Google Weather may help guide your decision, the official and final value used to determine this market is the maximum/minimum temperature as reported by the Weather Company.\n\nReading weather data\nPreliminary Weather Company data may be subject to rounding and conversion differences from the final reported value.\nUse caution when interpreting preliminary Weather Company readings.\n\nIf it is determined in the sole discretion of the Exchange that there is a material error in the initial non-preliminary publication, Expiration may be held until the publication of a non-materially-erroneous data revision or until the Expiration Date, whichever comes first. If no data is available at the end of this period, all markets will resolve to the last fair price determined by Kalshi. Please note, a status of \"Final\" on weather.com/kalshi is provided for convenience only, and does not guarantee data to be error-free and thus exempt from the above."
+      },
+      "terms": {
+        "source": "unspecified",
+        "cutoff": "2026-12-07T06:00:00Z",
+        "ties": "bracket",
+        "delay": "extended_expiry,fair_price",
+        "revisions": "unspecified",
+        "cutoff_from": "field"
+      }
+    },
+    {
+      "id": "polymarket-cs2-nip-legacy",
+      "venue": "polymarket",
+      "case": "esports match: \"as described above\" is not a comparator; cancellation pays 50-50; a rescheduling clause names two instants, so the cut-off comes from endDate. Raw Gamma keys.",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "source": "https://gamma-api.polymarket.com/markets?slug=cs2-nip-lgc-2026-12-06",
+      "market": {
+        "id": "7607553",
+        "endDate": "2026-12-06T12:00:00Z",
+        "resolutionSource": "https://hltv.org",
+        "description": "This market refers to the Counter-Strike Round 5 match between NIP and Legacy in the PGL Major Singapore Stage 3, initially scheduled for December 6, 2026 at 1:00 AM ET.\n\nThis market will resolve to \"NIP\" if NIP win the match against Legacy.\n\nThis market will resolve to \"Legacy\" if Legacy win the match against NIP.\n\nIf the match ends in a tie, or is canceled or forfeited before it begins (including by disqualification), this market will resolve to 50-50.\n\nIf the match is postponed, it must be rescheduled to a start time on or before December 20, 2026 at 11:59 PM ET (14 calendar days after the originally scheduled start of December 6, 2026 at 1:00 AM ET). If, by that deadline, the most recently announced rescheduled start time is on or before the deadline, this market resolves based on the result of the match as played. Otherwise, this market resolves 50-50, regardless of whether the match is subsequently played.\n\nIf the match is suspended after it begins and is not completed by that deadline, this market will resolve 50-50.\n\nThe match is considered to have begun once live play begins in its first map or game. A round forced live because a team did not ready up within the allotted time counts as live play.\n\nIf the match begins but is not completed, and one team wins due to the opponent’s forfeiture, disqualification, or walkover, this market will resolve to the team who wins, unless the forfeiture or disqualification is because of an integrity violation or an ineligible player or roster, in which case this market will resolve 50-50.\n\nThe primary resolution source for this market will be final results published by the tournament administrator. Server or match platforms do not qualify as tournament administrators. If the tournament administrator has not published final results within 2 hours after the conclusion of the match, this market will resolve based on official information from https://hltv.org, or, if https://hltv.org has not published final results, a consensus of credible sources, including video evidence.\n\nResults are considered final when the tournament administrator publishes final results or, if it has not done so within 2 hours after the conclusion of the match, the publication of results through qualifying sources as described above. Any result, disqualification, void, or other ruling announced by the tournament administrator after the result is finalized will not be considered.\n\nIn cases where a team’s listed name includes minor discrepancies from the resolution source, this market will resolve based on the underlying real-world match rather than exact name matching. Recognizable abbreviations, alternate or erroneous spellings, sponsor tags, affiliate or academy designations, regional identifiers, and minor formatting differences will be treated as referring to the same team, provided the intended team can be clearly and uniquely identified within the relevant competition. If a listed team name has no reasonable connection to any participating team, or if it matches or could reasonably refer to another team in the same competition such that the intended team cannot be unambiguously determined, this market will resolve 50-50."
+      },
+      "terms": {
+        "source": "hltv.org",
+        "cutoff": "2026-12-06T12:00:00Z",
+        "ties": "unspecified",
+        "delay": "50_50",
+        "revisions": "unspecified",
+        "cutoff_from": "field"
+      }
+    },
+    {
+      "id": "polymarket-satoshi-2026",
+      "venue": "polymarket",
+      "case": "observation window: the cut-off is the end of \"between January 9, 2026 ... and December 31, 2026 ...\" (04:59Z on January 1, 2027), not its start. Raw Gamma keys.",
+      "provenance": "live",
+      "fetched": "2026-12-06",
+      "source": "https://gamma-api.polymarket.com/markets?slug=will-satoshi-move-any-bitcoin-in-2026",
+      "market": {
+        "id": "1144471",
+        "endDate": "2027-01-01T04:59:00Z",
+        "resolutionSource": "https://intel.arkm.com/explorer/entity/satoshi-nakamoto",
+        "description": "This market will resolve to “Yes” if any wallet labeled as belonging to Satoshi Nakamoto on Arkham’s Intel Explorer shows an “Outflow” or “Swaps” transaction at any time between January 9, 2026, 1:00 PM ET and December 31, 2026, 11:59 PM ET. Otherwise, this market will resolve to “No.”\n\nThe resolution source for this market is Arkham’s Intel Explorer, specifically the entity page for Satoshi Nakamoto available at https://intel.arkm.com/explorer/entity/satoshi-nakamoto\n\nIf Arkham becomes permanently unavailable, this market will resolve based on a consensus of credible sources.\n\n\n"
+      },
+      "terms": {
+        "source": "arkm.com",
+        "cutoff": "2027-01-01T04:59:00Z",
+        "ties": "unspecified",
+        "delay": "unspecified",
+        "revisions": "unspecified",
+        "cutoff_from": "rules"
+      }
+    }
+  ]
+}

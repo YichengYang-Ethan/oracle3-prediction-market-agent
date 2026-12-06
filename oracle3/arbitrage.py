@@ -6,7 +6,9 @@ known amount in every state can be bought for less than that amount, provided
 the stated relation holds. For each supported relation this module calculates
 candidate baskets at the supplied prices, their conditional payoff bounds,
 the venue fee on every leg, and the edge left after fees. It does not verify
-resolution rules or available order-book depth.
+resolution rules or available order-book depth; for a Kalshi and Polymarket
+pair, ``oracle3.market.resolution.resolution_mismatches`` lists the stated
+resolution terms that differ.
 
 Relations (quotes are passed in the order shown):
 

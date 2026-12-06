@@ -132,6 +132,16 @@ independently verify an event probability.
    and `rules_secondary`; Polymarket responses include `rules` and
    `resolution_source` when supplied by the venue. If fields are missing or
    ambiguous, check the venue's contract rules before assuming equivalence.
+   To list the stated terms that differ (source, cut-off, ties, delay,
+   revisions), pass both `get_market` results to the helper. It is a keyword
+   check on the rule text and reports only what the rules state:
+
+   ```python
+   from oracle3.market.resolution import resolution_mismatches
+
+   for m in resolution_mismatches(kalshi_market, polymarket_market):
+       print(m.field, m.kalshi, m.polymarket, m.kind)
+   ```
 3. State the proposed relation and supporting rules. `event_sum` requires a
    complete, mutually exclusive outcome set; a shared event ID is insufficient.
    If rules are missing or incompatible, report the unresolved question.
