@@ -22,6 +22,7 @@ import argparse
 import json
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,15 @@ SLICE_TITLES = {
     'batch': 'Batch (contracts collected together)',
     'week': 'Week after the freeze (by prediction time)',
 }
+
+
+LIQUIDITY_ORDER = [
+    'kalshi: spread <= 5c',
+    'kalshi: spread 5-20c',
+    'kalshi: spread > 20c',
+    'polymarket: price moved in last 24h',
+    'polymarket: no move in last 24h',
+]
 
 
 def _iso(ts: float) -> str:
@@ -250,6 +260,7 @@ def load_tests(
     in_train_e = test['event_id'].isin(set(train['event_id']))
     dropped = {
         'test_rows_before_filters': int(len(test)),
+        'rows_removed': int((in_train_m | in_train_e).sum()),
         'rows_of_contracts_in_training': int(in_train_m.sum()),
         'rows_of_events_in_training': int(in_train_e.sum()),
     }
@@ -299,11 +310,21 @@ def slices(df: pd.DataFrame, p: np.ndarray, n_boot: int) -> dict[str, Any]:
     g = sub['event_id'].to_numpy()
     res: dict[str, Any] = {}
     for key in SLICE_TITLES:
+        rows = {str(val): part.index.to_numpy() for val, part in sub.groupby(key)}
         res[key] = {}
-        for val, part in sub.groupby(key):
-            i = part.index.to_numpy()
-            res[key][str(val)] = vs_market(p[i], mkt[i], y[i], g[i], n_boot)
+        for val in sorted(rows, key=partial(_slice_rank, key)):
+            i = rows[val]
+            res[key][val] = vs_market(p[i], mkt[i], y[i], g[i], n_boot)
     return res
+
+
+def _slice_rank(key: str, val: str) -> tuple[int, str]:
+    """Weeks in numeric order (rows before the freeze first), quote quality from tight to stale."""
+    if key == 'week':
+        return (int(val), '') if val.isdigit() else (-1, val)
+    if key == 'liquidity' and val in LIQUIDITY_ORDER:
+        return (LIQUIDITY_ORDER.index(val), '')
+    return (len(LIQUIDITY_ORDER), val)
 
 
 def cv_reference(path: Path | None) -> dict[str, Any] | None:
@@ -465,6 +486,10 @@ def _pct(x: float | None) -> str:
     return '—' if x is None else f'{x:+.1f}%'
 
 
+def _lower(x: float) -> str:
+    return f'{abs(x):.1f}% {"lower" if x >= 0 else "higher"}'
+
+
 def _ci(c: list[float] | None) -> str:
     return '—' if not c else f'[{c[0]:+.1f}%, {c[1]:+.1f}%]'
 
@@ -485,9 +510,9 @@ def _head(r: dict[str, Any]) -> list[str]:
         '',
         f'{s["contracts"]:,} resolved contracts in {s["events"]:,} events, {s["rows"]:,} prediction '
         f'snapshots after the freeze (prediction times {s["prediction_time_range"][0]} to '
-        f'{s["prediction_time_range"][1]}). Rows of training contracts or events removed before '
-        f'scoring: {r["dropped"]["rows_of_contracts_in_training"]:,} and '
-        f'{r["dropped"]["rows_of_events_in_training"]:,}.',
+        f'{s["prediction_time_range"][1]}). Rows removed before scoring because the contract or '
+        f'its event is in the training data: {r["dropped"]["rows_removed"]:,} (of which '
+        f'{r["dropped"]["rows_of_contracts_in_training"]:,} are training contracts).',
         '',
         '| Venue | Contracts | Events | Snapshots | YES rate |',
         '|---|---:|---:|---:|---:|',
@@ -531,14 +556,17 @@ def _scores(r: dict[str, Any]) -> list[str]:
         f'{_pct(cvm.get(model, {}).get("brier_reduction_pct"))} |',
         '',
         'Positive percentages are reductions relative to the market price; the last column is the '
-        f'same method in the cross-validation. The served model is {_pct(sv["vs_market_isotonic_brier_reduction_pct"])} '
-        'against the price-only recalibration and lowers the expected calibration error by '
-        f'{_pct(sv["vs_market"]["ece_reduction_pct"])}.',
+        "same method in the cross-validation. The served model's Brier score is "
+        f'{_lower(sv["vs_market_isotonic_brier_reduction_pct"])} than the price-only '
+        'recalibration\'s, and its expected calibration error is '
+        f'{_lower(sv["vs_market"]["ece_reduction_pct"])} than the market price\'s.',
     ]
-    if r.get('refitted_matches_served') is not None:
+    diff = r.get('refitted_matches_served')
+    if diff is not None:
+        how = 'exactly' if diff == 0 else f'to within {diff:.1e} in probability'
         lines.append(
-            f'Refitted with the same procedure, the {model} learner differs from the served bundle by at '
-            f'most {r["refitted_matches_served"]:.1e} in probability.'
+            f'Refitted with the same procedure on the same file, the {LABELS.get(model, model)} '
+            f'learner reproduces the served bundle {how}.'
         )
     wide = r['sets'].get('all_new_contracts')
     if wide:

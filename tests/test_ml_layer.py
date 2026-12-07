@@ -666,8 +666,19 @@ def test_forward_test_scores_frozen_methods_on_new_contracts_only(
     forward.main([*args, '--evidence', str(tmp_path / 'a')])
     res = json.loads((tmp_path / 'a' / 'results.json').read_text())
     assert res['dropped']['rows_of_events_in_training'] == 1
+    assert res['dropped']['rows_removed'] == 1
     assert [b['batch'] for b in res['batches']] == ['b1', 'b2']
     after = res['sets']['after_freeze']
+    # weeks in numeric order, rows from before the freeze first
+    weeks = list(res['sets']['all_new_contracts']['served']['slices']['week'])
+    assert weeks == ['before freeze', '1']
+    later_weeks = ['10', 'before freeze', '2', '1']
+    assert sorted(later_weeks, key=lambda w: forward._slice_rank('week', w)) == [
+        'before freeze',
+        '1',
+        '2',
+        '10',
+    ]
     assert after['rows'] == int((later['t'] >= freeze.timestamp()).sum())
     assert res['sets']['all_new_contracts']['rows'] == len(later) - 1
     assert res['training']['served_bundle_trained_on_this_file']
