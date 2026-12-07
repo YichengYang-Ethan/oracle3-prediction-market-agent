@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `python -m oracle3.ml.forward`: a forward test that scores the frozen served bundle, and every benchmark method fitted once on the same training snapshots, on contracts that resolved after a freeze date, with event-clustered intervals and slices by venue, quote quality, category, batch and week. On the first batch (contracts scheduled to end from 13 November to 6 December 2026; 39,016 predictions made after the freeze), the served model's Brier score is 5.8% below the market price [4.7%, 7.0%], against 5.5% in cross-validation. Results are in `evidence/ml_calibration/forward/` and [docs/ml.md](docs/ml.md#forward-test).
+
+### Fixed
+
+- Walk-forward splits no longer slow down with string event ids. They matched rows to events with `np.isin`, which compares every row with every event on object arrays, and pandas 3 returns string ids as objects; splitting the 964,103-row training set now takes under a second instead of over a minute, with the same rows.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

@@ -2,11 +2,14 @@
 
 `oracle3.ml` learns how resolved Kalshi and Polymarket contracts actually turned out given what was
 observable while they traded, and serves that model to agents through the `model_probability`
-MCP tool. The benchmark compares four learners against the market price and the probit-shift model
-of [Yang (2026)](https://ssrn.com/abstract=6468338), out of sample.
+MCP tool. The benchmark compares eight learners and two ensembles against the market price, a
+price-only recalibration and the probit-shift model of [Yang (2026)](https://ssrn.com/abstract=6468338),
+out of sample, and a forward test scores the frozen models on contracts that resolved after they were
+fitted.
 
 **Results:** [evidence/ml_calibration/REPORT.md](https://github.com/YichengYang-Ethan/oracle3-prediction-market-agent/blob/main/evidence/ml_calibration/REPORT.md)
-(machine-readable: `results.json` in the same directory).
+(machine-readable: `results.json` in the same directory); forward test:
+[evidence/ml_calibration/forward/REPORT.md](https://github.com/YichengYang-Ethan/oracle3-prediction-market-agent/blob/main/evidence/ml_calibration/forward/REPORT.md).
 
 ## Data
 
@@ -101,3 +104,32 @@ trained yourself.
 
 The output is a calibrated probability estimate. It does not account for fees, spreads, depth or
 resolution-rule details, and a better-calibrated probability is not by itself a profitable trade.
+
+## Forward test
+
+`python -m oracle3.ml.forward --train TRAIN.parquet --test NEW.parquet [MORE.parquet ...] --freeze TIME --evidence DIR`
+
+Cross-validation replays the past; the forward test scores the models on contracts that had not
+resolved when they were frozen. The served bundle is scored as shipped. Every other method is fitted
+once on the same training snapshots, with the same tuning and recalibration rules, and then frozen.
+Rows whose contract or event is in the training data are dropped, and the main scores use only
+predictions made at or after the freeze, each one a prediction the frozen model could have made live.
+
+The first batch holds contracts scheduled to end between 13 November and 6 December 2026, sampled
+with lower caps than the training set (`--per-series 5 --per-category 1000`; collection record in
+`evidence/ml_calibration/forward/collection.json`). After the 13 November freeze it has 39,016
+snapshots of 15,234 contracts in 4,588 events, none of them in the training data.
+
+| Brier score vs the market price | Forward test | Cross-validation |
+|---|---:|---:|
+| Served model (LightGBM) | +5.8% [+4.7%, +7.0%] | +5.5% |
+| Kalshi | +2.7% | +4.4% |
+| Polymarket | +10.7% | +6.7% |
+| Kalshi, spread at most 5¢ | −0.5% | −0.4% |
+| Kalshi, spread above 20¢ | +6.8% | +11.7% |
+| Polymarket, no price change in the last 24 hours | +27.1% | +9.5% |
+| Price-only isotonic recalibration | +2.3% | +3.8% |
+
+The served model beat the market price in each week after the freeze (+7.7%, +6.4%, +3.0% and +6.6%;
+the last week has two days). As in cross-validation, it gains where quotes are wide or stale and
+does not beat tight Kalshi quotes.
