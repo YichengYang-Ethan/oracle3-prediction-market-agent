@@ -621,3 +621,85 @@ async def test_model_probability_tool_scores_a_live_polymarket_market(tiny_bundl
     assert out['category'] == 'economics'
     assert out['market_price'] == pytest.approx(0.31)
     assert out['features']['spread'] is None  # no spread history is used for Polymarket
+
+
+# ── forward test ─────────────────────────────────────────────────────────
+
+
+def test_forward_test_scores_frozen_methods_on_new_contracts_only(
+    tmp_path, tiny_bundle
+):
+    for lib in ('lightgbm', 'xgboost', 'catboost'):
+        pytest.importorskip(lib)
+    from oracle3.ml import forward
+
+    train = _synthetic_snapshots()  # the frame the tiny bundle was trained on
+    train['category'] = 'economics'
+    train.to_parquet(tmp_path / 'train.parquet')
+    later = _synthetic_snapshots(240, seed=7)
+    later['category'] = 'economics'
+    later['market_id'] = 'N' + later['market_id']
+    later['event_id'] = 'F' + later['event_id']
+    later[['t', 'resolve_ts']] += 3600 * 2000
+    later.loc[0, 'event_id'] = train.loc[0, 'event_id']  # a training event: dropped
+    for name, part in (('b1', later[:120]), ('b2', later[120:])):
+        (tmp_path / name).mkdir()
+        part.to_parquet(tmp_path / name / 'snapshots.parquet')
+    freeze = pd.Timestamp(1_700_000_000 + 3600 * 2100, unit='s', tz='UTC')
+    args = [
+        '--train',
+        str(tmp_path / 'train.parquet'),
+        '--test',
+        str(tmp_path / 'b2' / 'snapshots.parquet'),
+        str(tmp_path / 'b1' / 'snapshots.parquet'),
+        '--freeze',
+        freeze.isoformat(),
+        '--models',
+        str(tmp_path / 'fit.joblib'),
+        '--n-boot',
+        '20',
+        '--embargo-hours',
+        '0',  # as the tiny bundle was trained
+        '--commit',
+        'test',
+    ]
+    forward.main([*args, '--evidence', str(tmp_path / 'a')])
+    res = json.loads((tmp_path / 'a' / 'results.json').read_text())
+    assert res['dropped']['rows_of_events_in_training'] == 1
+    assert [b['batch'] for b in res['batches']] == ['b1', 'b2']
+    after = res['sets']['after_freeze']
+    assert after['rows'] == int((later['t'] >= freeze.timestamp()).sum())
+    assert res['sets']['all_new_contracts']['rows'] == len(later) - 1
+    assert res['training']['served_bundle_trained_on_this_file']
+    # the served logistic bundle and the same learner refitted the same way agree
+    assert res['refitted_matches_served'] < 1e-9
+    assert 'brier_reduction_pct' in after['served']['vs_market']
+    assert set(after['vs_market']) >= {'market_isotonic', 'wang', 'lightgbm', 'stacked'}
+    assert '# Forward test' in (tmp_path / 'a' / 'REPORT.md').read_text()
+    # a second run reuses the saved fit and reproduces every score (random-forest
+    # probabilities are summed over threads, so they may differ in the last bits)
+    forward.main([*args, '--evidence', str(tmp_path / 'b')])
+    again = json.loads((tmp_path / 'b' / 'results.json').read_text())
+    assert again['chosen'] == res['chosen']
+    assert again['sets']['after_freeze']['served'] == after['served']
+    assert _numbers(again['sets']) == pytest.approx(
+        _numbers(res['sets']), rel=1e-9, nan_ok=True
+    )
+
+
+def _numbers(obj, path=''):
+    if isinstance(obj, dict):
+        return {
+            k: v for key in obj for k, v in _numbers(obj[key], f'{path}/{key}').items()
+        }
+    if isinstance(obj, list):
+        return {
+            k: v
+            for i, x in enumerate(obj)
+            for k, v in _numbers(x, f'{path}/{i}').items()
+        }
+    return (
+        {path: obj}
+        if isinstance(obj, (int, float)) and not isinstance(obj, bool)
+        else {}
+    )
