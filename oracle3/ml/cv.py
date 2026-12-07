@@ -45,6 +45,16 @@ def _group_table(
     )
 
 
+def _rows_in(g: np.ndarray, chosen: pd.Series) -> np.ndarray:
+    """Rows whose group is one of ``chosen``.
+
+    Hashed through pandas: ``np.isin`` on object arrays (string event ids, which
+    pandas 3 returns as objects) compares every row with every group, which is
+    hours on a million rows instead of milliseconds.
+    """
+    return pd.Series(g).isin(chosen).to_numpy(bool)
+
+
 def purged_walk_forward(
     t: np.ndarray,
     resolve: np.ndarray,
@@ -96,8 +106,8 @@ def inner_split(
     fit_groups = table.iloc[: len(table) - n_val]
     fit_groups = fit_groups[fit_groups['end'] < val_start - embargo]
     g = np.asarray(groups)[idx]
-    fit = idx[np.isin(g, fit_groups['g'].to_numpy())]
-    val = idx[np.isin(g, val_groups['g'].to_numpy())]
+    fit = idx[_rows_in(g, fit_groups['g'])]
+    val = idx[_rows_in(g, val_groups['g'])]
     return fit, val
 
 
@@ -127,8 +137,8 @@ def inner_walk_forward(
             continue
         pairs.append(
             (
-                idx[np.isin(g_all, fit_groups['g'].to_numpy())],
-                idx[np.isin(g_all, val_groups['g'].to_numpy())],
+                idx[_rows_in(g_all, fit_groups['g'])],
+                idx[_rows_in(g_all, val_groups['g'])],
             )
         )
     return pairs

@@ -1,0 +1,97 @@
+{
+  "collected_at": "2026-12-07 (03:04–03:46Z; the Kalshi listing resumed from a run stopped at 00:27Z, request counts are for the final run only)",
+  "command": [
+    "python -m oracle3.ml.collect kalshi --env-file <key file> --out <batch> --start 2026-11-13T00:00:00Z --end 2026-12-06T00:00:00Z --per-series 5 --per-category 1000 --per-event 4 --rate 24",
+    "python -m oracle3.ml.collect polymarket --out <batch> --start 2026-11-13T00:00:00Z --end 2026-12-06T00:00:00Z --per-series 5 --per-category 1000 --per-event 4 --workers 12",
+    "python -m oracle3.ml.dataset --cache <batch> --out <batch>/snapshots.parquet"
+  ],
+  "window_scheduled_end": [
+    "2026-11-13T00:00:00Z",
+    "2026-12-06T00:00:00Z"
+  ],
+  "sampling": {
+    "events_per_series": 5,
+    "events_per_category_cap": 1000,
+    "markets_per_event": 4,
+    "snapshot_fractions_of_scheduled_life": [
+      0.25,
+      0.5,
+      0.75
+    ],
+    "event_time_anchor": "Kalshi strike_date, else the date in the event ticker; Polymarket endDate",
+    "sample_tags": {
+      "kalshi": "20261113-20261206_s5_c1000_e4",
+      "polymarket": "20261113-20261206_s5_c1000_e4"
+    }
+  },
+  "kalshi": {
+    "series_listed": 17498,
+    "sampled_events_by_category": {
+      "crypto": 168,
+      "culture": 192,
+      "economics": 458,
+      "finance": 843,
+      "politics": 187,
+      "science_tech": 67,
+      "sports": 1000,
+      "weather": 332
+    },
+    "sampled_events": 3247,
+    "markets_selected": 11203,
+    "requests_final_run": {
+      "ok": 32168,
+      "retry": 32,
+      "error": 0
+    }
+  },
+  "polymarket": {
+    "events_listed": 24933,
+    "sampled_by_category": {
+      "crypto": {
+        "events": 101,
+        "markets": 349
+      },
+      "culture": {
+        "events": 138,
+        "markets": 547
+      },
+      "economics": {
+        "events": 55,
+        "markets": 216
+      },
+      "finance": {
+        "events": 363,
+        "markets": 1311
+      },
+      "politics": {
+        "events": 251,
+        "markets": 881
+      },
+      "science_tech": {
+        "events": 87,
+        "markets": 324
+      },
+      "sports": {
+        "events": 1000,
+        "markets": 3036
+      },
+      "weather": {
+        "events": 424,
+        "markets": 1691
+      }
+    },
+    "markets_selected": 8355,
+    "requests_final_run": {
+      "gamma": {
+        "ok": 251,
+        "retry": 0,
+        "error": 0
+      },
+      "data": {
+        "ok": 7836,
+        "retry": 0,
+        "error": 0
+      }
+    }
+  }
+}
