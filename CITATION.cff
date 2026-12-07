@@ -41,7 +41,7 @@ keywords:
   - wang-transform
 license: Apache-2.0
 version: 1.4.0
-date-released: '2026-11-24'
+date-released: '2026-12-06'
 references:
   - type: software
     title: 'Coinjure: An Agent-Native Trading System for Prediction Markets'
