@@ -75,7 +75,9 @@ class DFlowDataSource(DataSource):
             resp.raise_for_status()
             return resp.json()
 
-    async def _fetch_events(self, series_tickers: list[str] | None = None) -> list[dict[str, Any]]:
+    async def _fetch_events(
+        self, series_tickers: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """Fetch active events with nested markets."""
         params: dict[str, Any] = {
             'status': 'active',
@@ -85,7 +87,9 @@ class DFlowDataSource(DataSource):
             params['seriesTickers'] = ','.join(series_tickers)
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(f'{self.METADATA_BASE}/api/v1/events', params=params)
+            resp = await client.get(
+                f'{self.METADATA_BASE}/api/v1/events', params=params
+            )
             resp.raise_for_status()
             data = resp.json()
             # Response may be a list directly or wrapped in a key
@@ -99,8 +103,12 @@ class DFlowDataSource(DataSource):
             events = await self._fetch_events()
             markets = []
             for event in events:
-                event_ticker = event.get('ticker', event.get('eventTicker', event.get('event_ticker', '')))
-                series_ticker = event.get('seriesTicker', event.get('series_ticker', ''))
+                event_ticker = event.get(
+                    'ticker', event.get('eventTicker', event.get('event_ticker', ''))
+                )
+                series_ticker = event.get(
+                    'seriesTicker', event.get('series_ticker', '')
+                )
                 for mkt in event.get('markets', []):
                     mkt['_event_ticker'] = mkt.get('eventTicker', event_ticker)
                     mkt['_series_ticker'] = series_ticker
@@ -111,33 +119,47 @@ class DFlowDataSource(DataSource):
             logger.error('Error fetching DFlow markets: %s', e)
             return []
 
-    def _market_to_order_book_events(self, market: dict[str, Any]) -> list[OrderBookEvent]:
+    @staticmethod
+    def _to_float(value: Any) -> float:
+        try:
+            return float(value) if value else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _normalize_valid_price(raw_price: float) -> Decimal | None:
+        if raw_price <= 0:
+            return None
+        price = (
+            Decimal(str(raw_price)) / Decimal('100')
+            if raw_price > 1
+            else Decimal(str(raw_price))
+        )
+        return price if Decimal('0') < price < Decimal('1') else None
+
+    def _market_to_order_book_events(
+        self,
+        market: dict[str, Any],
+    ) -> list[OrderBookEvent]:
         """Convert DFlow market pricing to OrderBookEvents with SolanaTicker."""
-        events = []
+        events: list[OrderBookEvent] = []
         market_ticker = market.get('ticker', market.get('marketTicker', ''))
         market_title = market.get('title', market.get('question', ''))
         event_ticker = market.get('_event_ticker', '')
         series_ticker = market.get('_series_ticker', '')
 
-        # DFlow prices may be strings or numbers — coerce to float
-        def _to_float(v: Any) -> float:
-            try:
-                return float(v) if v else 0.0
-            except (TypeError, ValueError):
-                return 0.0
-
-        yes_bid = _to_float(market.get('yesBid', market.get('yes_bid', 0)))
-        yes_ask = _to_float(market.get('yesAsk', market.get('yes_ask', 0)))
+        yes_bid = self._to_float(market.get('yesBid', market.get('yes_bid', 0)))
+        yes_ask = self._to_float(market.get('yesAsk', market.get('yes_ask', 0)))
 
         # Try alternate price fields
         if yes_bid == 0 and yes_ask == 0:
-            last_price = _to_float(market.get('lastPrice', market.get('last_price', 0)))
+            last_price = self._to_float(
+                market.get('lastPrice', market.get('last_price', 0))
+            )
             if last_price > 0:
-                # Synthesize bid/ask from last price, clamped to valid range
                 yes_bid = max(0.01, last_price - 0.01)
                 yes_ask = min(0.99, last_price + 0.01)
 
-        # Get token mints if available
         yes_mint = market.get('yesMint', market.get('yes_mint', ''))
         no_mint = market.get('noMint', market.get('no_mint', ''))
 
@@ -151,40 +173,42 @@ class DFlowDataSource(DataSource):
             series_ticker=series_ticker,
         )
 
-        prev = self.last_prices.get(market_ticker, (0, 0))
-        prev_bid, prev_ask = prev
+        prev_bid, prev_ask = self.last_prices.get(market_ticker, (0.0, 0.0))
+        prev_bid_px = self._normalize_valid_price(prev_bid)
+        prev_ask_px = self._normalize_valid_price(prev_ask)
+        bid_px = self._normalize_valid_price(yes_bid)
+        ask_px = self._normalize_valid_price(yes_ask)
 
         size = Decimal('100')
 
-        # Normalize prices - DFlow may use 0-1 or 0-100
-        def _normalize_price(p: float) -> Decimal:
-            if p > 1:
-                return Decimal(str(p)) / Decimal('100')
-            return Decimal(str(p))
-
-        if yes_bid > 0:
-            bid_price = _normalize_price(yes_bid)
-            if Decimal('0') < bid_price < Decimal('1'):
+        # Evict superseded top-of-book levels first so repricing cannot cross the book
+        for side, prev_px, cur_px in (
+            ('bid', prev_bid_px, bid_px),
+            ('ask', prev_ask_px, ask_px),
+        ):
+            if prev_px is not None and prev_px != cur_px:
                 events.append(
                     OrderBookEvent(
                         ticker=ticker,
-                        price=bid_price,
-                        size=size,
-                        size_delta=size if yes_bid != prev_bid else Decimal('0'),
-                        side='bid',
+                        price=prev_px,
+                        size=Decimal('0'),
+                        size_delta=-size,
+                        side=side,
                     )
                 )
 
-        if yes_ask > 0:
-            ask_price = _normalize_price(yes_ask)
-            if Decimal('0') < ask_price < Decimal('1'):
+        for side, prev_px, cur_px in (
+            ('bid', prev_bid_px, bid_px),
+            ('ask', prev_ask_px, ask_px),
+        ):
+            if cur_px is not None:
                 events.append(
                     OrderBookEvent(
                         ticker=ticker,
-                        price=ask_price,
+                        price=cur_px,
                         size=size,
-                        size_delta=size if yes_ask != prev_ask else Decimal('0'),
-                        side='ask',
+                        size_delta=size if cur_px != prev_px else Decimal('0'),
+                        side=side,
                     )
                 )
 
