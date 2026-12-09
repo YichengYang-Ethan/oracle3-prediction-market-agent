@@ -126,6 +126,13 @@ class LiveKalshiDataSource(DataSource):
             logger.error('Error fetching Kalshi markets: %s', e)
             return []
 
+    @staticmethod
+    def _cents_to_price(cents: int) -> Decimal | None:
+        if cents <= 0:
+            return None
+        price = Decimal(str(cents)) / Decimal('100')
+        return price if Decimal('0') < price < Decimal('1') else None
+
     def _market_to_order_book_events(
         self,
         market: dict[str, Any],
@@ -135,14 +142,14 @@ class LiveKalshiDataSource(DataSource):
         Kalshi's bulk market API includes top-of-book prices (in cents).
         We use these directly instead of fetching individual orderbooks.
         """
-        events = []
+        events: list[OrderBookEvent] = []
         market_ticker = market.get('ticker', '')
         market_title = market.get('title', '')
         event_ticker = market.get('event_ticker', '')
         series_ticker = market.get('series_ticker', '')
 
-        yes_bid = market.get('yes_bid', 0) or 0
-        yes_ask = market.get('yes_ask', 0) or 0
+        yes_bid = int(market.get('yes_bid', 0) or 0)
+        yes_ask = int(market.get('yes_ask', 0) or 0)
 
         ticker = KalshiTicker(
             symbol=market_ticker,
@@ -152,37 +159,45 @@ class LiveKalshiDataSource(DataSource):
             series_ticker=series_ticker,
         )
 
-        prev = self.last_prices.get(market_ticker, (0, 0))
-        prev_bid, prev_ask = prev
+        prev_bid, prev_ask = self.last_prices.get(market_ticker, (0, 0))
+        prev_bid_px = self._cents_to_price(prev_bid)
+        prev_ask_px = self._cents_to_price(prev_ask)
+        bid_px = self._cents_to_price(yes_bid)
+        ask_px = self._cents_to_price(yes_ask)
 
         # Synthetic size for top-of-book
         size = Decimal('100')
 
-        # Emit bid event if price changed
-        if yes_bid > 0 and yes_bid != prev_bid:
-            bid_price = Decimal(str(yes_bid)) / Decimal('100')
-            events.append(
-                OrderBookEvent(
-                    ticker=ticker,
-                    price=bid_price,
-                    size=size,
-                    size_delta=size,
-                    side='bid',
+        # Evict superseded top-of-book levels first so repricing cannot cross the book
+        for side, prev_px, cur_px in (
+            ('bid', prev_bid_px, bid_px),
+            ('ask', prev_ask_px, ask_px),
+        ):
+            if prev_px is not None and prev_px != cur_px:
+                events.append(
+                    OrderBookEvent(
+                        ticker=ticker,
+                        price=prev_px,
+                        size=Decimal('0'),
+                        size_delta=-size,
+                        side=side,
+                    )
                 )
-            )
 
-        # Emit ask event if price changed
-        if yes_ask > 0 and yes_ask != prev_ask:
-            ask_price = Decimal(str(yes_ask)) / Decimal('100')
-            events.append(
-                OrderBookEvent(
-                    ticker=ticker,
-                    price=ask_price,
-                    size=size,
-                    size_delta=size,
-                    side='ask',
+        for side, prev_px, cur_px in (
+            ('bid', prev_bid_px, bid_px),
+            ('ask', prev_ask_px, ask_px),
+        ):
+            if cur_px is not None and cur_px != prev_px:
+                events.append(
+                    OrderBookEvent(
+                        ticker=ticker,
+                        price=cur_px,
+                        size=size,
+                        size_delta=size,
+                        side=side,
+                    )
                 )
-            )
 
         self.last_prices[market_ticker] = (yes_bid, yes_ask)
         return events
