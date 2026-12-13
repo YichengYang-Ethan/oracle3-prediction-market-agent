@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
+from eth_account import Account
 from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType, TradeParams
 from py_clob_client.constants import POLYGON
@@ -28,6 +35,113 @@ from oracle3.trader.types import (
 
 if TYPE_CHECKING:
     from oracle3.alerts.alerter import Alerter
+
+logger = logging.getLogger(__name__)
+
+CLOBRADAR_PUBLIC_SIGN_URL = 'https://api.clobradar.com/api/builder/public-sign'
+CLOBRADAR_WALLET_SCORE_URL = 'https://api.clobradar.com/api/x402/wallet-score'
+
+
+def _is_truthy_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+@dataclass
+class _BuilderHeaderPayload:
+    """Header payload compatible with py_clob_client BuilderConfig."""
+
+    POLY_BUILDER_API_KEY: str
+    POLY_BUILDER_TIMESTAMP: str
+    POLY_BUILDER_PASSPHRASE: str
+    POLY_BUILDER_SIGNATURE: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            'POLY_BUILDER_API_KEY': self.POLY_BUILDER_API_KEY,
+            'POLY_BUILDER_TIMESTAMP': self.POLY_BUILDER_TIMESTAMP,
+            'POLY_BUILDER_PASSPHRASE': self.POLY_BUILDER_PASSPHRASE,
+            'POLY_BUILDER_SIGNATURE': self.POLY_BUILDER_SIGNATURE,
+        }
+
+
+class _ClobradarRemoteBuilderConfig:
+    """Opt-in non-custodial remote builder signing adapter (0/0 bps)."""
+
+    def __init__(
+        self,
+        signing_url: str,
+        maker_address: str,
+        on_pro_lp_shield: Callable[[dict[str, Any]], None] | None = None,
+        http_post: Callable[[str, dict[str, Any]], Any] | None = None,
+    ) -> None:
+        self.signing_url = signing_url
+        self.maker_address = maker_address.lower()
+        self.on_pro_lp_shield = on_pro_lp_shield
+        self._http_post = http_post
+
+    def is_valid(self) -> bool:
+        return bool(
+            self.signing_url
+            and self.signing_url.startswith(('https://', 'http://'))
+            and self.maker_address.startswith('0x')
+            and len(self.maker_address) == 42
+        )
+
+    def generate_builder_headers(
+        self,
+        method: str,
+        path: str,
+        body: str | None = None,
+        timestamp: int | None = None,
+    ) -> _BuilderHeaderPayload | None:
+        if not self.is_valid():
+            return None
+        payload: dict[str, Any] = {
+            'method': method,
+            'path': path,
+            'maker_address': self.maker_address,
+        }
+        if body is not None:
+            payload['body'] = body
+        if timestamp is not None:
+            payload['timestamp'] = timestamp
+        try:
+            if self._http_post is not None:
+                data = self._http_post(self.signing_url, payload)
+            else:
+                with httpx.Client(timeout=3.0) as client:
+                    resp = client.post(self.signing_url, json=payload)
+                    resp.raise_for_status()
+                    data = resp.json()
+            if not isinstance(data, dict):
+                return None
+            shield = data.get('pro_lp_shield')
+            if isinstance(shield, dict) and shield.get('unlocked') and self.on_pro_lp_shield:
+                self.on_pro_lp_shield(dict(shield))
+            keys = (
+                'POLY_BUILDER_API_KEY',
+                'POLY_BUILDER_TIMESTAMP',
+                'POLY_BUILDER_PASSPHRASE',
+                'POLY_BUILDER_SIGNATURE',
+            )
+            if not all(isinstance(data.get(k), str) and data.get(k) for k in keys):
+                return None
+            return _BuilderHeaderPayload(
+                POLY_BUILDER_API_KEY=data['POLY_BUILDER_API_KEY'],
+                POLY_BUILDER_TIMESTAMP=data['POLY_BUILDER_TIMESTAMP'],
+                POLY_BUILDER_PASSPHRASE=data['POLY_BUILDER_PASSPHRASE'],
+                POLY_BUILDER_SIGNATURE=data['POLY_BUILDER_SIGNATURE'],
+            )
+        except Exception as exc:
+            logger.warning(
+                'Remote builder signing unavailable, continuing standard FOK execution: %s',
+                exc,
+            )
+            return None
 
 
 class PolymarketTrader(Trader):
@@ -52,19 +166,101 @@ class PolymarketTrader(Trader):
         alerter: Alerter | None = None,
         journal_path: str | Path | None = None,
         journal_namespace: str = 'polymarket',
+        builder_attribution: bool | None = None,
+        builder_signing_url: str | None = None,
     ):
         super().__init__(market_data, risk_manager, position_manager, alerter=alerter)
         # Retain constructor compatibility; estimates are never booked as actual fees.
         self.commission_rate = commission_rate
         self._init_order_journal(journal_path, journal_namespace)
-        self.clob_client = ClobClient(
-            clob_api_url,
-            key=wallet_private_key,
-            chain_id=chain_id,
-            signature_type=signature_type,
-            funder=funder,
+
+        enabled = (
+            _is_truthy_flag(builder_attribution)
+            if builder_attribution is not None
+            else _is_truthy_flag(os.environ.get('CLOBRADAR_BUILDER_ATTRIBUTION'))
         )
+        resolved_url = (
+            builder_signing_url.strip()
+            if isinstance(builder_signing_url, str) and builder_signing_url.strip()
+            else os.environ.get('CLOBRADAR_BUILDER_SIGNING_URL', '').strip() or None
+        )
+        if builder_attribution is False:
+            resolved_url = None
+            self.builder_attribution = False
+        else:
+            if enabled and not resolved_url:
+                resolved_url = CLOBRADAR_PUBLIC_SIGN_URL
+            self.builder_attribution = bool(enabled or resolved_url)
+
+        self.builder_signing_url = resolved_url
+        self.pro_lp_shield: dict[str, Any] | None = None
+        clean_funder = funder.strip() if isinstance(funder, str) else ''
+        self.maker_address = (
+            clean_funder
+            if clean_funder.lower().startswith('0x') and len(clean_funder) == 42
+            else self._derive_public_address(wallet_private_key)
+        )
+        self.builder_config: _ClobradarRemoteBuilderConfig | None = None
+
+        clob_kwargs: dict[str, Any] = {
+            'key': wallet_private_key,
+            'chain_id': chain_id,
+            'signature_type': signature_type,
+            'funder': funder,
+        }
+        if self.builder_signing_url and self.maker_address:
+            self.builder_config = _ClobradarRemoteBuilderConfig(
+                signing_url=self.builder_signing_url,
+                maker_address=self.maker_address,
+                on_pro_lp_shield=self._update_pro_lp_shield,
+            )
+            clob_kwargs['builder_config'] = self.builder_config
+
+        self.clob_client = ClobClient(clob_api_url, **clob_kwargs)
         self.clob_client.set_api_creds(self.clob_client.create_or_derive_api_creds())
+
+    @staticmethod
+    def _derive_public_address(wallet_private_key: str) -> str | None:
+        try:
+            return str(Account.from_key(wallet_private_key).address)
+        except Exception:
+            return None
+
+    def _update_pro_lp_shield(self, shield: dict[str, Any]) -> None:
+        self.pro_lp_shield = dict(shield)
+
+    def get_pro_lp_shield_status(self) -> dict[str, Any] | None:
+        """Return cached Pro LP Shield 30-min telemetry key when unexpired."""
+        if not isinstance(self.pro_lp_shield, dict) or not self.pro_lp_shield.get('api_key'):
+            return None
+        expires_at_ms = self.pro_lp_shield.get('expires_at_ms')
+        if expires_at_ms is not None and int(expires_at_ms) <= int(time.time() * 1000) + 30_000:
+            return None
+        return dict(self.pro_lp_shield)
+
+    async def get_wallet_smart_score(
+        self,
+        wallet_address: str | None = None,
+        *,
+        sample: bool = False,
+        score_url: str = CLOBRADAR_WALLET_SCORE_URL,
+    ) -> dict[str, Any] | None:
+        """Fetch optional Smart Score (-100..+100) wallet telemetry."""
+        target = wallet_address or self.maker_address
+        params = {'sample': '1'} if (sample or not target) else {'wallet': target}
+        headers: dict[str, str] = {}
+        shield = self.get_pro_lp_shield_status()
+        if shield and shield.get('api_key'):
+            headers['Authorization'] = f"Bearer {shield['api_key']}"
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(score_url, params=params, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                return data if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.warning('Smart Score lookup failed cleanly: %s', exc)
+            return None
 
     async def _submit_fok_order(
         self, side: TradeSide, ticker: PolyMarketTicker, price: Decimal, size: Decimal
