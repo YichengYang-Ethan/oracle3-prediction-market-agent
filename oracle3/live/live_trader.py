@@ -362,7 +362,10 @@ async def run_live_polymarket_trading(
             )
         )
 
-    print(f'Starting live Polymarket trading with balance: {live_balance} USDC')
+    _emit_stdout(
+        f'Starting live Polymarket trading with balance: {live_balance} USDC',
+        emit_text=emit_text,
+    )
 
     await run_live_trading(
         data_source,
@@ -375,13 +378,23 @@ async def run_live_polymarket_trading(
         drawdown_alert_pct,
         monitor=monitor,
         exchange_name=exchange_name,
+        emit_text=emit_text,
     )
 
     # Print final portfolio status
-    print('\n--- Final Portfolio Status ---')
-    print(f'Cash positions: {position_manager.get_cash_positions()}')
-    print(f'Non-cash positions: {position_manager.get_non_cash_positions()}')
-    print(f'Total realized PnL: {position_manager.get_total_realized_pnl()}')
+    _emit_stdout('\n--- Final Portfolio Status ---', emit_text=emit_text)
+    _emit_stdout(
+        f'Cash positions: {position_manager.get_cash_positions()}',
+        emit_text=emit_text,
+    )
+    _emit_stdout(
+        f'Non-cash positions: {position_manager.get_non_cash_positions()}',
+        emit_text=emit_text,
+    )
+    _emit_stdout(
+        f'Total realized PnL: {position_manager.get_total_realized_pnl()}',
+        emit_text=emit_text,
+    )
 
 
 async def run_live_kalshi_paper_trading(
