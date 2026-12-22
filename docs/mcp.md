@@ -12,7 +12,7 @@ oracle3-mcp                              # stdio, for desktop and IDE clients
 ```
 
 Run this as a client-managed subprocess; stdio waits for MCP protocol input.
-`oracle3 mcp` is an equivalent CLI entry point; it also accepts
+`oracle3 mcp` is an equivalent CLI entry point for the default server; it also accepts
 `--transport streamable-http` for HTTP. Use a virtual environment for pip
 installs and configure the absolute path to its server executable.
 
@@ -113,9 +113,8 @@ are using it.
 ## Live trading (opt-in, Kalshi)
 
 Started with `--live`, the server adds six tools that place, cancel and read
-Kalshi orders. Without the flag none of them exist. Live trading is on `main`
-and not yet in a release, so run it from a source checkout (see the
-[agent quickstart](agent-quickstart.md)).
+Kalshi orders. Without the flag none of them exist. Live trading is in release
+1.5.0 and later; it uses the `oracle3-mcp` entry point, not `oracle3 mcp`.
 
 ```bash
 oracle3-mcp --live demo     # Kalshi's demo exchange, fake money
@@ -129,13 +128,13 @@ production exchange. In demo mode every Kalshi read, including
 `search_markets` and `get_quote`, comes from the demo exchange. Polymarket
 orders are not supported.
 
-Claude Code, from a source checkout:
+Claude Code:
 
 ```bash
 claude mcp add oracle3-live \
   -e KALSHI_API_KEY_ID=<your key id> \
   -e KALSHI_PRIVATE_KEY_PATH=/absolute/path/to/kalshi-demo.pem \
-  -- "$PWD/.venv/bin/oracle3-mcp" --live demo
+  -- uvx --from oracle3 oracle3-mcp --live demo
 ```
 
 | Tool | Arguments | Returns | Side effects |
