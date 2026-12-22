@@ -63,6 +63,12 @@ def kalshi(
         'taker_fees_dollars': fee,
     }
     data.update(changes)
+    # V2 order reads give direction as the outcome held and the YES book side.
+    buy_order = data.get('action') == 'buy'
+    held = data.get('side')
+    outcome = held if buy_order else ('no' if held == 'yes' else 'yes')
+    data.setdefault('outcome_side', outcome)
+    data.setdefault('book_side', 'bid' if outcome == 'yes' else 'ask')
     return {'order': data}
 
 
@@ -184,6 +190,8 @@ async def test_restart_does_not_replay_into_unverified_inventory(tmp_path):
         {'maker_fees_dollars': None},
         {'ticker': 'different'},
         {'side': 'no'},
+        {'outcome_side': 'no'},
+        {'book_side': 'ask'},
         {'initial_count_fp': '12'},
         {'taker_fees_dollars': '-.1'},
         {'taker_fill_cost_dollars': 'NaN'},
@@ -345,16 +353,14 @@ async def test_kalshi_submission_forwards_client_key_to_sdk():
 
 
 @pytest.mark.asyncio
-async def test_kalshi_raw_sdk_response_preserves_cost_and_fee_fields():
+async def test_kalshi_raw_order_read_preserves_cost_and_fee_fields():
     t = trader()
     del t._get_order_status
-    response = MagicMock()
-    response.read.return_value = json.dumps(kalshi()).encode()
-    t._portfolio_api = MagicMock()
-    t._portfolio_api.get_order_without_preload_content.return_value = response
+    t._read_delays = ()
+    t._request_json = AsyncMock(return_value=(200, kalshi()))
     result = await buy(t)
     assert result.order.average_price == D('.4') and result.order.commission == D('.04')
-    response.release_conn.assert_called_once()
+    assert t._request_json.await_args.args == ('GET', '/portfolio/orders/venue')
 
 
 def test_journal_reservation_is_durable_and_namespaced(tmp_path):
@@ -378,8 +384,9 @@ async def test_kalshi_partial_cancel_books_only_confirmed_contracts_and_sell_cos
     result = await buy(t)
     assert result.order.status is OrderStatus.CANCELLED
     assert not result.requires_reconciliation and cash(t) == D('98.36')
+    # Selling 4 YES at 0.6 is booked by Kalshi as buying 4 NO for 1.6 (demo-verified).
     t._get_order_status.return_value = kalshi(
-        'executed', '4', '0', '2.4', '.02', action='sell', initial_count_fp='4'
+        'executed', '4', '0', '1.6', '.02', action='sell', initial_count_fp='4'
     )
     result = await t.place_order(TradeSide.SELL, K, D('.5'), D('4'), 'exit')
     assert result.order.average_price == D('.6')

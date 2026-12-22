@@ -67,6 +67,23 @@ class OrderJournal:
             query += ' AND needs_reconciliation=1'
         return [self._decode(row) for row in self._db.execute(query, (self.namespace,))]
 
+    def find_venue_order(self, venue_order_id: str) -> dict[str, Any] | None:
+        """Journal row for a venue order id, searching every namespace in this file."""
+        if not venue_order_id:
+            return None
+        row = self._db.execute(
+            'SELECT * FROM orders WHERE venue_order_id=? ORDER BY rowid DESC LIMIT 1',
+            (venue_order_id,),
+        ).fetchone()
+        return self._decode(row) if row else None
+
+    def venue_order_ids(self) -> set[str]:
+        """Every venue order id recorded in this file, across namespaces."""
+        rows = self._db.execute(
+            "SELECT venue_order_id FROM orders WHERE venue_order_id != ''"
+        )
+        return {row[0] for row in rows}
+
     def update(
         self,
         client_order_id: str,

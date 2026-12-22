@@ -74,6 +74,7 @@ class Order:
     execution_uncertain: bool = False
     reconciliation_reason: str = ''
     accounting_confirmed: bool = True
+    rejection_reason: str = ''
 
     @property
     def requires_reconciliation(self) -> bool:
@@ -100,6 +101,7 @@ class Order:
             'execution_uncertain': self.execution_uncertain,
             'reconciliation_reason': self.reconciliation_reason,
             'accounting_confirmed': self.accounting_confirmed,
+            'rejection_reason': self.rejection_reason,
             'requires_reconciliation': self.requires_reconciliation,
         }
 
