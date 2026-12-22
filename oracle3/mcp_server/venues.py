@@ -1,7 +1,7 @@
 """Read-only access to public Kalshi and Polymarket market data.
 
 Only unauthenticated public endpoints are used; nothing in this module can
-place, change or cancel an order.
+place, change or cancel an order (live orders go through ``live.py``).
 
 Kalshi quotes are read from the ``*_dollars`` fields and the fixed-point order
 book (``orderbook_fp``). Polymarket quotes are read from the CLOB order books
@@ -38,6 +38,13 @@ _series_cache: dict[str, dict[str, Any]] = {}
 
 class VenueError(RuntimeError):
     """A venue API call failed or returned something unusable."""
+
+
+def set_kalshi_api(url: str) -> None:
+    """Send every Kalshi request to ``url``, e.g. the demo exchange in live demo mode."""
+    global KALSHI_API
+    KALSHI_API = url.rstrip('/')
+    _series_cache.clear()
 
 
 def set_transport(transport: httpx.AsyncBaseTransport | None) -> None:
@@ -154,7 +161,7 @@ async def kalshi_search(
             for event in data.get('events', []):
                 event_title = str(event.get('title', ''))
                 for m in event.get('markets') or []:
-                    text = f"{event_title} {m.get('title', '')} {m.get('ticker', '')}".lower()
+                    text = f'{event_title} {m.get("title", "")} {m.get("ticker", "")}'.lower()
                     if not needle or needle in text:
                         row = _kalshi_market(m)
                         row['event_title'] = event_title

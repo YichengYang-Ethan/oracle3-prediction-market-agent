@@ -29,6 +29,27 @@ if TYPE_CHECKING:
     from oracle3.alerts.alerter import Alerter
 
 
+def kill_switch_path() -> Path:
+    """File whose existence blocks every new live order."""
+    kill_file = os.environ.get('PRED_MARKET_CLI_KILL_SWITCH_FILE', '').strip()
+    if kill_file:
+        return Path(kill_file).expanduser()
+    return Path.home() / '.oracle3' / 'kill.switch'
+
+
+def kill_switch_active() -> bool:
+    """Global kill-switch that can be toggled outside the process.
+
+    Either:
+    - PRED_MARKET_CLI_KILL_SWITCH=1
+    - the file from kill_switch_path() exists (PRED_MARKET_CLI_KILL_SWITCH_FILE,
+      default ~/.oracle3/kill.switch)
+    """
+    if os.environ.get('PRED_MARKET_CLI_KILL_SWITCH', '').strip() == '1':
+        return True
+    return kill_switch_path().exists()
+
+
 class Trader(ABC):
     def __init__(
         self,
@@ -86,19 +107,7 @@ class Trader(ABC):
         return allowed is None or ticker.symbol in allowed
 
     def _kill_switch_active(self) -> bool:
-        """Global kill-switch that can be toggled outside the process.
-
-        Either:
-        - PRED_MARKET_CLI_KILL_SWITCH=1
-        - PRED_MARKET_CLI_KILL_SWITCH_FILE points to a file that exists
-        """
-        if os.environ.get('PRED_MARKET_CLI_KILL_SWITCH', '').strip() == '1':
-            return True
-        kill_file = os.environ.get('PRED_MARKET_CLI_KILL_SWITCH_FILE', '').strip()
-        if kill_file:
-            return os.path.exists(kill_file)
-        default_kill_file = Path.home() / '.oracle3' / 'kill.switch'
-        return default_kill_file.exists()
+        return kill_switch_active()
 
     def _check_order_guard(
         self, client_order_id: str | None
@@ -211,6 +220,12 @@ class Trader(ABC):
     @staticmethod
     def _recovery_response(venue_id: str) -> dict[str, Any]:
         raise NotImplementedError('live adapter must implement recovery response')
+
+    async def _recover_venue_order_id(
+        self, ticker: Ticker, client_order_id: str
+    ) -> str:
+        """Venue order id for an intent the venue never acknowledged; '' if unknown."""
+        return ''
 
     async def _process_order_response(
         self,
@@ -473,6 +488,10 @@ class Trader(ABC):
                 )
                 key, venue_id = row['client_order_id'], row['venue_order_id']
                 try:
+                    if not venue_id:
+                        venue_id = await self._recover_venue_order_id(ticker, key)
+                        if venue_id:
+                            self.order_journal.update(key, venue_order_id=venue_id)
                     if not venue_id:
                         raise ValueError(
                             'venue order ID unavailable; account-level lookup required'

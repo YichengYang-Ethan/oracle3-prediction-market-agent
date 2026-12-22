@@ -42,9 +42,10 @@ and evaluate:
 These layers support a practical workflow: an agent can discover contracts,
 inspect their rules and order books, calculate a fee-aware comparison, and
 record a simulated position. Developers can use the Python interfaces to build
-their own strategies and experiments. Real-order execution belongs to the
-separate trading engine; the MCP interface provides market reads, calculations,
-and paper operations.
+their own strategies and experiments. By default the MCP interface provides
+market reads, calculations, and paper operations; an opt-in live mode places
+Kalshi orders through the trading engine, behind a confirmation step and
+server-side limits.
 
 ## Why this is useful for agent research
 

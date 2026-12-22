@@ -3,7 +3,8 @@
 Use Oracle3 to find Kalshi or Polymarket contracts, inspect quotes and fees, and
 calculate a basket's price gap under a stated relationship between its outcomes.
 Public market reads need no exchange account or API key. The MCP server also
-supports a local paper ledger; no MCP tool places real orders.
+supports a local paper ledger. MCP tools place real orders only when the server
+is started with `--live` (Kalshi; see [live trading](mcp.md#live-trading-opt-in-kalshi)).
 
 ## Choose the code you run
 

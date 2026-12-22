@@ -24,7 +24,7 @@ Connect AI agents to Kalshi and Polymarket through MCP. Give them reusable Skill
 - **An engine you can extend.** Build strategies with Python interfaces, risk controls, and paper/live venue adapters.
 - **A foundation for experiments.** Reproducible software checks, automated tests, and installed-package validation make the implementation inspectable.
 
-Public Kalshi and Polymarket market reads need no exchange credentials. MCP provides market data, calculations, and a local paper ledger; real-order execution uses the separate CLI/Python engine.
+Public Kalshi and Polymarket market reads need no exchange credentials. By default MCP provides market data, calculations, and a local paper ledger; started with `--live`, it also places Kalshi orders behind a confirmation step and server-side dollar limits ([live trading](docs/mcp.md#live-trading-opt-in-kalshi)). Automated strategies run in the CLI/Python engine.
 
 ## Quickstart
 
