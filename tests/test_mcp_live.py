@@ -634,6 +634,16 @@ def test_config_rejects_unsafe_limits():
         live.LiveConfig(env='demo', max_order_usd=0)
 
 
+def test_limits_read_as_typed():
+    config = live.LiveConfig(
+        env='demo', max_order_usd=2.0, max_daily_usd=10.0, price_band=0.05
+    )
+    assert [str(config.max_order_usd), str(config.max_daily_usd)] == ['2', '10']
+    assert str(config.price_band) == '0.05'
+    text = live.instructions(config)
+    assert '$2 per order' in text and '$10 per UTC day' in text
+
+
 def test_main_parses_live_flags(monkeypatch):
     seen = {}
     monkeypatch.setattr(

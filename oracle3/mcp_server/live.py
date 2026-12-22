@@ -140,7 +140,9 @@ class LiveConfig:
         if self.confirm not in ('elicit', 'token'):
             raise ValueError("confirm must be 'elicit' or 'token'")
         for name in ('max_order_usd', 'max_daily_usd', 'price_band'):
-            object.__setattr__(self, name, _decimal(getattr(self, name), name))
+            # 2.0 from the command line is shown as $2, not $2.0.
+            number = _decimal(getattr(self, name), name)
+            object.__setattr__(self, name, Decimal(_plain(number)))
         if self.max_order_usd <= 0 or self.max_daily_usd <= 0:
             raise ValueError('the dollar caps must be positive')
         if self.max_order_usd > self.max_daily_usd:
