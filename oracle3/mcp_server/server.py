@@ -4,8 +4,10 @@ Exposes public Kalshi and Polymarket market data, the venues' published fee
 schedules, static no-arbitrage checks across related contracts, and a local
 paper-trading ledger to any Model Context Protocol client.
 
-No tool can place a real order: the server imports no authenticated trader and
-``paper_order`` only writes to a local JSON ledger.
+By default no tool can place a real order: ``paper_order`` only writes to a
+local JSON ledger. Starting the server with ``--live demo`` or ``--live prod``
+adds Kalshi order tools (see ``live.py``) behind a two-step confirmation and
+limits set on the command line.
 
 Run it over stdio (the default, for desktop and IDE clients)::
 
@@ -14,6 +16,10 @@ Run it over stdio (the default, for desktop and IDE clients)::
 or over streamable HTTP::
 
     oracle3-mcp --transport streamable-http
+
+or with Kalshi demo orders, at most $2 per order and $10 per day::
+
+    oracle3-mcp --live demo --max-order-usd 2 --max-daily-usd 10
 """
 
 from __future__ import annotations
@@ -82,12 +88,11 @@ MakerArg = Annotated[
     ),
 ]
 
-INSTRUCTIONS = """\
+_INSTRUCTIONS = """\
 Oracle3 gives read access to Kalshi and Polymarket and checks whether prices of
 related contracts violate the axioms of probability after venue fees.
 
-Prices are dollars per contract, between 0 and 1. No tool places a real order;
-paper_order fills against the live order book into a local paper ledger.
+Prices are dollars per contract, between 0 and 1. {orders}
 
 Typical flow: search_markets -> get_quote or get_orderbook on candidates ->
 check_constraint_live with the relation you believe holds -> paper_order the
@@ -108,6 +113,12 @@ Fees follow each market's own schedule from the venue API: Kalshi taker
 0.07*M*C*P*(1-P) (maker 0.0175*M*C*P*(1-P) only on series with maker fees),
 Polymarket taker rate*C*p*(1-p), Polymarket makers free.
 """
+
+PAPER_ONLY = (
+    'No tool places a real order;\npaper_order fills against the live order book '
+    'into a local paper ledger.'
+)
+INSTRUCTIONS = _INSTRUCTIONS.format(orders=PAPER_ONLY)
 
 WEBSITE = 'https://yichengyang-ethan.github.io/oracle3-prediction-market-agent/'
 
@@ -741,6 +752,25 @@ def paper_reset(
     return PaperLedger().reset()
 
 
+def enable_live(config: Any) -> Any:
+    """Add the Kalshi order tools to this server (see ``live.py``)."""
+    from oracle3.mcp_server import live
+
+    if any(t.name.startswith('live_') for t in mcp._tool_manager.list_tools()):
+        raise RuntimeError('live trading is already enabled on this server')
+    venues.set_kalshi_api(config.base_url)
+    desk = live.register(mcp, config, wrap=_agent_errors)
+    lowlevel = getattr(mcp, '_lowlevel_server', None) or mcp._mcp_server
+    orders = (
+        'paper_order fills against the live order book into a local paper ledger;\n'
+        'the live_ tools below place real Kalshi orders.'
+    )
+    lowlevel.instructions = _INSTRUCTIONS.format(orders=orders) + live.instructions(
+        config
+    )
+    return desk
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog='oracle3-mcp', description=__doc__.splitlines()[0]
@@ -748,7 +778,60 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         '--transport', choices=['stdio', 'streamable-http', 'sse'], default='stdio'
     )
+    live_args = parser.add_argument_group(
+        'live trading (off unless --live is given; Kalshi only)'
+    )
+    live_args.add_argument(
+        '--live',
+        choices=['demo', 'prod'],
+        help='add tools that place Kalshi orders: demo = demo exchange, prod = real money',
+    )
+    live_args.add_argument(
+        '--max-order-usd',
+        type=float,
+        default=2.0,
+        help='most one order may cost, contracts x limit + largest fee (default 2)',
+    )
+    live_args.add_argument(
+        '--max-daily-usd',
+        type=float,
+        default=10.0,
+        help='most all orders in one UTC day may cost (default 10)',
+    )
+    live_args.add_argument(
+        '--price-band',
+        type=float,
+        default=0.05,
+        help='how far above the best ask a buy limit may be, in dollars (default 0.05)',
+    )
+    live_args.add_argument(
+        '--markets',
+        default='',
+        help='comma-separated Kalshi ticker prefixes that may be traded (default: any)',
+    )
+    live_args.add_argument(
+        '--confirm',
+        choices=['elicit', 'token'],
+        default='elicit',
+        help="elicit (default): the user approves each order in the client's "
+        "confirmation form; token: rely on the client's tool-approval prompt",
+    )
     args = parser.parse_args(argv)
+    if args.live:
+        from oracle3.mcp_server.live import LiveConfig
+
+        try:
+            config = LiveConfig(
+                env=args.live,
+                max_order_usd=args.max_order_usd,
+                max_daily_usd=args.max_daily_usd,
+                price_band=args.price_band,
+                markets=tuple(args.markets.split(',')),
+                confirm=args.confirm,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        enable_live(config)
     mcp.run(transport=args.transport)
 
 

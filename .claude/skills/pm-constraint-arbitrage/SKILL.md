@@ -39,7 +39,7 @@ Python API: `oracle3.arbitrage.check_constraint` and `oracle3.fees`.
 
 ## Hard rules
 
-- Never place real orders from this skill; the MCP server cannot, and the CLI `live` mode is out of scope.
+- Never place real orders from this skill: do not call the MCP `live_` tools (present only when the server runs with `--live`), and the CLI `live` mode is out of scope.
 - State the relation you assumed and why; a wrong relation turns an "arbitrage" into a directional bet.
 - Report fees per leg. Kalshi taker fees are 0.07·M·C·P·(1−P); Polymarket taker fees are rate·C·p·(1−p) with a per-market rate; Polymarket makers pay nothing.
 - The check assumes every leg fills at the quoted price. Say so when the displayed size is smaller than the order.

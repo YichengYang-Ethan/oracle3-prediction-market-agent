@@ -21,9 +21,11 @@ reusable Skills, and develop strategies with a Python execution engine.
 | Python strategies | Strategy interfaces, risk controls, and paper/live venue adapters |
 | Agent experiments | Reusable Skills, observable state, and reproducible software validation |
 
-Public market reads need no exchange credentials. MCP provides data,
-calculations, and a local paper ledger. Real-order execution uses the separate
-CLI/Python engine.
+Public market reads need no exchange credentials. By default MCP provides
+data, calculations, and a local paper ledger; started with `--live`, it also
+places Kalshi orders behind a confirmation step and server-side dollar limits
+([live trading](mcp.md#live-trading-opt-in-kalshi)). Automated strategies run
+in the CLI/Python engine.
 
 ## Connect your agent
 

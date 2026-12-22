@@ -1,6 +1,6 @@
 # MCP server
 
-Oracle3 ships a [Model Context Protocol](https://modelcontextprotocol.io) server that gives AI agents read access to Kalshi and Polymarket, the venues' fee schedules, fee-aware no-arbitrage checks, and a local paper-trading ledger. No tool can place a real order.
+Oracle3 ships a [Model Context Protocol](https://modelcontextprotocol.io) server that gives AI agents read access to Kalshi and Polymarket, the venues' fee schedules, fee-aware no-arbitrage checks, and a local paper-trading ledger. By default no tool can place a real order; [live trading](#live-trading-opt-in-kalshi) is an opt-in mode for Kalshi.
 
 ## Run it
 
@@ -109,6 +109,85 @@ intact; even `paper_reset` refuses to overwrite it. Preserve a copy, then
 restore a valid backup or configure a fresh `ORACLE3_MCP_LEDGER` path and restart
 the server. Do not edit the ledger or remove its `.lock` sidecar while servers
 are using it.
+
+## Live trading (opt-in, Kalshi)
+
+Started with `--live`, the server adds six tools that place, cancel and read
+Kalshi orders. Without the flag none of them exist. Live trading is on `main`
+and not yet in a release, so run it from a source checkout (see the
+[agent quickstart](agent-quickstart.md)).
+
+```bash
+oracle3-mcp --live demo     # Kalshi's demo exchange, fake money
+oracle3-mcp --live prod --max-order-usd 2 --max-daily-usd 10 --markets KXFED
+```
+
+The server reads `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` from its
+environment; keys never pass through tool arguments or results. Demo keys are
+created on [demo.kalshi.co](https://demo.kalshi.co) and do not work on the
+production exchange. In demo mode every Kalshi read, including
+`search_markets` and `get_quote`, comes from the demo exchange. Polymarket
+orders are not supported.
+
+Claude Code, from a source checkout:
+
+```bash
+claude mcp add oracle3-live \
+  -e KALSHI_API_KEY_ID=<your key id> \
+  -e KALSHI_PRIVATE_KEY_PATH=/absolute/path/to/kalshi-demo.pem \
+  -- "$PWD/.venv/bin/oracle3-mcp" --live demo
+```
+
+| Tool | Arguments | Returns | Side effects |
+|---|---|---|---|
+| `live_status` | | Exchange, limits, today's spend, confirmation mode, kill switch | none |
+| `live_preview_order` | `market_id`, `side` (`yes` or `no`), `contracts`, `limit_price`, optional `time_in_force` (`ioc` default, `gtc`) | Book, fill estimate, maximum cost, a one-time `confirmation_code` | none on the exchange |
+| `live_place_order` | `confirmation_code` | Status, fills, average price, fees, Kalshi order id | places a Kalshi order |
+| `live_cancel_order` | `order_id` | The cancelled order's final fills | cancels an order this server placed |
+| `live_orders` | optional `status`, `limit` | The account's orders, marking those this server placed | none |
+| `live_positions` | | Cash and open positions | none |
+
+An order goes through four steps:
+
+1. `live_preview_order` checks the order against the limits below and returns a
+   code that works once and expires after 120 seconds. It sends nothing.
+2. The agent shows the preview, and after the user agrees calls
+   `live_place_order` with the code.
+3. The client shows a confirmation form (MCP elicitation) with the order, its
+   maximum cost and the code. Only an accepted form with `place_order` ticked
+   sends the order; declining sends nothing. The form works on every MCP
+   protocol version, including 2026-07-28, where it travels as an
+   input-required result. A client without elicitation is refused unless the
+   server runs with `--confirm token`, which relies on the client's own
+   tool-approval prompt instead. `live_place_order` carries
+   `_meta["anthropic/requiresUserInteraction"]`, so Claude Code asks before
+   every call, even in auto and bypass-permissions modes.
+4. The server re-checks the limits against a fresh order book, writes the order
+   to its SQLite journal, submits a limit order and reads the fill back from
+   Kalshi.
+
+Limits come from the command line; no tool can change them.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-order-usd` | 2 | Most one order may cost: contracts × (limit + the largest possible fee) |
+| `--max-daily-usd` | 10 | Most all orders in one UTC day may cost, counted the same way; what a finished order did not use is returned |
+| `--price-band` | 0.05 | How far above the best ask a buy limit may be (above the best bid when there is no ask) |
+| `--markets` | any | Comma-separated ticker prefixes that may be traded |
+| `--confirm` | `elicit` | `elicit` or `token`, as described above |
+
+Orders are limit buys of YES or NO. To exit a position, buy the other side:
+Kalshi nets YES against NO, so buying 1 NO while holding 1 YES closes it. The
+kill switch (the file `~/.oracle3/kill.switch`, or
+`PRED_MARKET_CLI_KILL_SWITCH=1`) blocks new orders but not cancels.
+
+An order that is still resting, or whose outcome is unknown (a timeout or a
+5xx from Kalshi), blocks further orders in that server session. Never resubmit
+it: check `live_orders` or the Kalshi website, cancel what rests, and restart
+the server if an outcome stays unknown. The journal and an audit log of
+previews, declined forms, submissions and results are kept in
+`~/.oracle3/mcp_live/<demo|prod>/` unless `ORACLE3_MCP_LIVE_DIR` points
+elsewhere.
 
 ## Relations
 
