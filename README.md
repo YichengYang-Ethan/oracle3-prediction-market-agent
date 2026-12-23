@@ -14,6 +14,8 @@ Connect AI agents to Kalshi and Polymarket through MCP. Give them reusable Skill
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20062548.svg)](https://doi.org/10.5281/zenodo.20062548)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-yichengyang-ethan-oracle3-prediction-market-agent-3828db32/badge.svg)](https://www.tensorblock.co/mcp/servers/github-yichengyang-ethan-oracle3-prediction-market-agent-3828db32)
+
 [Quickstart](#quickstart) · [MCP tools](docs/mcp.md) · [Agent Skills](#reusable-agent-skills) · [Project and contributions](docs/research-review.md) · [Documentation](https://yichengyang-ethan.github.io/oracle3-prediction-market-agent/)
 
 ## Why Oracle3
