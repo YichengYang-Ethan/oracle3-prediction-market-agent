@@ -120,7 +120,7 @@ class EdgeWeightedAllocator:
             )
 
         reserve = self._capital * Decimal(str(self._reserve_frac))
-        allocatable = self._capital - reserve
+        allocatable = max(Decimal('0'), self._capital - reserve)
         max_per_strategy = allocatable * Decimal(str(self._max_frac))
 
         # Compute scores
@@ -132,14 +132,11 @@ class EdgeWeightedAllocator:
         has_data = any(s.n_trades > 0 for s in active)
 
         if not has_data:
-            # Equal allocation
+            # Equal allocation bounded by allocatable capital and per-strategy caps
             per_strategy = allocatable / Decimal(str(len(active)))
             per_strategy = min(per_strategy, max_per_strategy)
-            allocations = {
-                s.strategy_id: max(self._min_budget, per_strategy)
-                for s in active
-            }
-            total = sum(allocations.values(), Decimal('0'))
+            allocations = {s.strategy_id: per_strategy for s in active}
+            allocations, total = self._enforce_allocatable_cap(allocations, allocatable)
             return AllocationResult(
                 allocations=allocations,
                 scores=scores,
@@ -151,10 +148,14 @@ class EdgeWeightedAllocator:
         # Performance-weighted allocation
         total_score = sum(max(0, s) for s in scores.values())
         if total_score <= 0:
-            # All negative: equal allocation with minimum budgets
-            per_strategy = self._min_budget
+            # All negative: equal allocation bounded by allocatable capital and caps
+            per_strategy = min(
+                max(Decimal('0'), self._min_budget),
+                max_per_strategy,
+                allocatable / Decimal(str(len(active))),
+            )
             allocations = {s.strategy_id: per_strategy for s in active}
-            total = sum(allocations.values(), Decimal('0'))
+            allocations, total = self._enforce_allocatable_cap(allocations, allocatable)
             return AllocationResult(
                 allocations=allocations,
                 scores=scores,
@@ -163,17 +164,41 @@ class EdgeWeightedAllocator:
                 method='equal_min',
             )
 
-        # Proportional allocation
-        allocations = {}
+        # Proportional allocation with minimum budget floor bounded by allocatable capital
+        floor = min(
+            max(Decimal('0'), self._min_budget),
+            max_per_strategy,
+            allocatable / Decimal(str(len(active))),
+        )
+        raw_budgets: dict[str, Decimal] = {}
         for s in active:
             raw_score = max(0.0, scores[s.strategy_id])
             fraction = raw_score / total_score
             budget = allocatable * Decimal(str(fraction))
-            budget = min(budget, max_per_strategy)
-            budget = max(budget, self._min_budget)
-            allocations[s.strategy_id] = budget
+            raw_budgets[s.strategy_id] = min(budget, max_per_strategy)
 
-        total = sum(allocations.values(), Decimal('0'))
+        extras = {
+            sid: max(Decimal('0'), budget - floor)
+            for sid, budget in raw_budgets.items()
+        }
+        proposed_total = sum((floor + extra for extra in extras.values()), Decimal('0'))
+
+        if proposed_total <= allocatable:
+            allocations = {sid: floor + extra for sid, extra in extras.items()}
+        else:
+            headroom = max(
+                Decimal('0'), allocatable - floor * Decimal(str(len(active)))
+            )
+            total_extra = sum(extras.values(), Decimal('0'))
+            if total_extra > 0 and headroom > 0:
+                allocations = {
+                    sid: floor + headroom * (extra / total_extra)
+                    for sid, extra in extras.items()
+                }
+            else:
+                allocations = dict.fromkeys(raw_budgets, floor)
+
+        allocations, total = self._enforce_allocatable_cap(allocations, allocatable)
         return AllocationResult(
             allocations=allocations,
             scores=scores,
@@ -181,6 +206,25 @@ class EdgeWeightedAllocator:
             reserve=self._capital - total,
             method='performance',
         )
+
+    @staticmethod
+    def _enforce_allocatable_cap(
+        allocations: dict[str, Decimal], allocatable: Decimal
+    ) -> tuple[dict[str, Decimal], Decimal]:
+        """Ensure Decimal division rounding never pushes total above allocatable."""
+        total = sum(allocations.values(), Decimal('0'))
+        if total <= allocatable:
+            return allocations, total
+
+        adjusted = dict(allocations)
+        excess = total - allocatable
+        for sid in adjusted:
+            if excess <= 0:
+                break
+            reduction = min(adjusted[sid], excess)
+            adjusted[sid] -= reduction
+            excess -= reduction
+        return adjusted, sum(adjusted.values(), Decimal('0'))
 
     def update_capital(self, new_capital: Decimal) -> None:
         self._capital = new_capital
