@@ -28,7 +28,7 @@ from oracle3.events.events import Event, PriceChangeEvent
 from oracle3.strategy.quant_strategy import QuantStrategy
 from oracle3.ticker.ticker import Ticker
 from oracle3.trader.trader import Trader
-from oracle3.trader.types import TradeSide
+from oracle3.trader.types import PlaceOrderResult, TradeSide
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +114,7 @@ class CointSpreadStrategy(QuantStrategy):
 
         # Position state machine: flat -> long_spread / short_spread -> flat
         self._position_state = 'flat'
+        self._owned_positions: dict[str, Decimal] = {}
         self._last_entry_time: float = float('-inf')
 
     # -- Ticker matching -----------------------------------------------------
@@ -127,8 +128,27 @@ class CointSpreadStrategy(QuantStrategy):
     def _extract_ticker_id(self, ticker: Ticker) -> str:
         return (
             getattr(ticker, 'market_id', '')
+            or getattr(ticker, 'market_ticker', '')
             or getattr(ticker, 'token_id', '')
             or ticker.symbol
+        )
+
+    def _belongs_to_strategy(self, ticker: Ticker) -> bool:
+        tid = self._extract_ticker_id(ticker)
+        return self._matches(tid, self._id_a) or self._matches(tid, self._id_b)
+
+    def _record_filled_leg(self, result: PlaceOrderResult) -> None:
+        if (
+            result.failure_reason is not None
+            or result.order is None
+            or not result.order.accounting_confirmed
+            or result.order.filled_quantity <= 0
+        ):
+            return
+        sym = result.order.ticker.symbol
+        self._owned_positions[sym] = (
+            self._owned_positions.get(sym, Decimal('0'))
+            + result.order.filled_quantity
         )
 
     def _find_ticker(
@@ -268,6 +288,7 @@ class CointSpreadStrategy(QuantStrategy):
                 )
                 if not result.failure_reason:
                     executed_legs += 1
+                    self._record_filled_leg(result)
                 else:
                     logger.warning(
                         'Coint spread leg A failed: %s', result.failure_reason
@@ -284,6 +305,7 @@ class CointSpreadStrategy(QuantStrategy):
                 )
                 if not result.failure_reason:
                     executed_legs += 1
+                    self._record_filled_leg(result)
                 else:
                     logger.warning(
                         'Coint spread leg B_NO failed: %s', result.failure_reason
@@ -328,6 +350,7 @@ class CointSpreadStrategy(QuantStrategy):
                 )
                 if not result.failure_reason:
                     executed_legs += 1
+                    self._record_filled_leg(result)
                 else:
                     logger.warning(
                         'Coint spread leg A_NO failed: %s', result.failure_reason
@@ -343,6 +366,7 @@ class CointSpreadStrategy(QuantStrategy):
                 )
                 if not result.failure_reason:
                     executed_legs += 1
+                    self._record_filled_leg(result)
                 else:
                     logger.warning(
                         'Coint spread leg B failed: %s', result.failure_reason
@@ -369,37 +393,100 @@ class CointSpreadStrategy(QuantStrategy):
         )
         logger.info('ENTER short_spread: dev=%.4f', deviation)
 
+    def _collect_exit_targets(self, trader: Trader) -> list[tuple[Ticker, Decimal]]:
+        """Return (ticker, quantity) pairs owned by this strategy to close."""
+        if self._owned_positions:
+            targets: list[tuple[Ticker, Decimal]] = []
+            for sym, owned_qty in list(self._owned_positions.items()):
+                if owned_qty <= 0:
+                    self._owned_positions.pop(sym, None)
+                    continue
+                pos = trader.position_manager.positions.get(sym)
+                if pos is None or pos.quantity <= 0:
+                    self._owned_positions.pop(sym, None)
+                    continue
+                if self._belongs_to_strategy(pos.ticker):
+                    targets.append((pos.ticker, min(pos.quantity, owned_qty)))
+                else:
+                    self._owned_positions.pop(sym, None)
+            return targets
+
+        return [
+            (pos.ticker, pos.quantity)
+            for pos in trader.position_manager.positions.values()
+            if pos.quantity > 0 and self._belongs_to_strategy(pos.ticker)
+        ]
+
     async def _exit_position(
         self, trader: Trader, deviation: Decimal
     ) -> None:
-        """Close both legs -- spread has converged back to mean."""
-        executed_legs = 0
-        for pos in trader.position_manager.positions.values():
-            if pos.quantity > 0:
-                best_bid = trader.market_data.get_best_bid(pos.ticker)
-                if best_bid:
-                    try:
-                        result = await trader.place_order(
-                            side=TradeSide.SELL, ticker=pos.ticker,
-                            limit_price=best_bid.price, quantity=pos.quantity,
-                        )
-                        if not result.failure_reason:
-                            executed_legs += 1
-                    except Exception:
-                        logger.exception(
-                            'Error closing coint spread leg: %s',
-                            pos.ticker.symbol,
-                        )
+        """Close this strategy's spread legs when the spread converges."""
+        targets = self._collect_exit_targets(trader)
+        closed_legs = 0
+        failed_legs = 0
+
+        for ticker, sell_qty in targets:
+            sym = ticker.symbol
+            best_bid = trader.market_data.get_best_bid(ticker)
+            if best_bid is None:
+                logger.warning(
+                    'No best bid available to close coint spread leg: %s', sym
+                )
+                failed_legs += 1
+                continue
+
+            try:
+                result = await trader.place_order(
+                    side=TradeSide.SELL,
+                    ticker=ticker,
+                    limit_price=best_bid.price,
+                    quantity=sell_qty,
+                )
+                filled = (
+                    result.order.filled_quantity
+                    if result.failure_reason is None
+                    and result.order is not None
+                    and result.order.accounting_confirmed
+                    and result.order.filled_quantity > 0
+                    else Decimal('0')
+                )
+                if sym in self._owned_positions and filled > 0:
+                    remaining = self._owned_positions[sym] - filled
+                    if remaining > 0:
+                        self._owned_positions[sym] = remaining
+                    else:
+                        self._owned_positions.pop(sym, None)
+
+                if result.failure_reason is None and filled >= sell_qty:
+                    closed_legs += 1
+                else:
+                    logger.warning(
+                        'Coint spread exit leg %s incomplete: %s',
+                        sym,
+                        result.failure_reason or f'filled {filled}/{sell_qty}',
+                    )
+                    failed_legs += 1
+            except Exception:
+                logger.exception(
+                    'Error closing coint spread leg: %s',
+                    sym,
+                )
+                failed_legs += 1
 
         prev = self._position_state
-        self._position_state = 'flat'
+        all_closed = failed_legs == 0
+        if all_closed:
+            self._position_state = 'flat'
+            self._owned_positions.clear()
+
         self.record_decision(
             ticker_name=f'coint({self._id_a[:10]}|{self._id_b[:10]})',
             action='CLOSE_SPREAD',
-            executed=executed_legs > 0,
+            executed=closed_legs > 0,
             reasoning=(
                 f'Spread converged: was {prev}, '
                 f'dev={float(deviation):.4f}'
+                + ('' if all_closed else f' (incomplete: {failed_legs} leg(s) remaining)')
             ),
             signal_values={
                 'price_a': float(self._price_a or 0),
@@ -407,4 +494,14 @@ class CointSpreadStrategy(QuantStrategy):
                 'deviation': float(deviation),
             },
         )
-        logger.info('EXIT %s: spread converged, dev=%.4f', prev, deviation)
+        if all_closed:
+            logger.info('EXIT %s: spread converged, dev=%.4f', prev, deviation)
+        else:
+            logger.warning(
+                'EXIT INCOMPLETE %s: closed=%d/%d failed=%d dev=%.4f',
+                prev,
+                closed_legs,
+                len(targets),
+                failed_legs,
+                deviation,
+            )
