@@ -5,6 +5,7 @@ import pytest
 from oracle3.data.market_data_manager import MarketDataManager
 from oracle3.order.order_book import Level, OrderBook
 from oracle3.position.position_manager import Position, PositionManager
+from oracle3.risk.correlation_risk_manager import CorrelationAwareRiskManager
 from oracle3.risk.risk_manager import (
     AggressiveRiskManager,
     ConservativeRiskManager,
@@ -375,3 +376,157 @@ class TestAggressiveRiskManager:
         assert rm.max_drawdown_pct == Decimal('0.30')
         assert rm.daily_loss_limit is None
         assert rm.max_positions == 20
+
+
+class TestCorrelationAwareRiskManager:
+    @pytest.mark.asyncio
+    async def test_first_buy_from_empty_portfolio_allowed(
+        self,
+        test_ticker: PolyMarketTicker,
+        position_manager: PositionManager,
+        market_data: MarketDataManager,
+    ):
+        """First BUY from an empty portfolio must not deadlock on n == 1 concentration."""
+        rm = CorrelationAwareRiskManager(
+            position_manager=position_manager,
+            market_data=market_data,
+            max_effective_exposure=Decimal('30000'),
+            max_concentration_ratio=0.85,
+        )
+
+        allowed = await rm.check_trade(
+            test_ticker, TradeSide.BUY, Decimal('100'), Decimal('0.50')
+        )
+        assert allowed is True
+
+    @pytest.mark.asyncio
+    async def test_adding_to_single_existing_position_allowed_and_capped(
+        self,
+        test_ticker: PolyMarketTicker,
+        position_manager: PositionManager,
+        market_data: MarketDataManager,
+    ):
+        """Adding to a sole position is allowed up to max_effective_exposure."""
+        position_manager.update_position(
+            Position(
+                ticker=test_ticker,
+                quantity=Decimal('100'),
+                average_cost=Decimal('0.50'),
+                realized_pnl=Decimal('0'),
+            )
+        )
+        rm = CorrelationAwareRiskManager(
+            position_manager=position_manager,
+            market_data=market_data,
+            max_single_trade_size=Decimal('2000'),
+            max_position_size=Decimal('5000'),
+            max_effective_exposure=Decimal('100'),
+            max_concentration_ratio=0.85,
+        )
+
+        # Existing $50 + $40 = $90 <= $100 effective exposure -> allowed
+        assert (
+            await rm.check_trade(
+                test_ticker, TradeSide.BUY, Decimal('80'), Decimal('0.50')
+            )
+            is True
+        )
+        # Existing $50 + $60 = $110 > $100 effective exposure -> rejected
+        assert (
+            await rm.check_trade(
+                test_ticker, TradeSide.BUY, Decimal('120'), Decimal('0.50')
+            )
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_correlated_second_position_rejected_while_uncorrelated_allowed(
+        self,
+        test_ticker: PolyMarketTicker,
+        position_manager: PositionManager,
+        market_data: MarketDataManager,
+    ):
+        """Multi-asset concentration check still rejects highly correlated bets."""
+        ticker_b = PolyMarketTicker(
+            symbol='CORR_TOKEN', name='Correlated', token_id='corr1'
+        )
+        ticker_c = PolyMarketTicker(
+            symbol='INDEP_TOKEN', name='Independent', token_id='indep1'
+        )
+        position_manager.update_position(
+            Position(
+                ticker=test_ticker,
+                quantity=Decimal('1000'),
+                average_cost=Decimal('0.50'),
+                realized_pnl=Decimal('0'),
+            )
+        )
+        for t in (ticker_b, ticker_c):
+            ob = OrderBook()
+            ob.update(
+                asks=[Level(price=Decimal('0.55'), size=Decimal('1000'))],
+                bids=[Level(price=Decimal('0.50'), size=Decimal('1000'))],
+            )
+            market_data.order_books[t] = ob
+
+        rm = CorrelationAwareRiskManager(
+            position_manager=position_manager,
+            market_data=market_data,
+            max_effective_exposure=Decimal('30000'),
+            max_concentration_ratio=0.85,
+        )
+
+        # Build price history: CORR_TOKEN moves nearly identically to TEST_TOKEN,
+        # while INDEP_TOKEN moves orthogonally.
+        base_prices = [
+            0.50 + (0.02 if i % 2 == 0 else -0.02) + 0.005 * (i % 3) for i in range(15)
+        ]
+        corr_prices = [p + (0.001 if i % 4 == 0 else 0.0) for i, p in enumerate(base_prices)]
+        indep_prices = [
+            0.50 + (0.01 if i % 3 == 0 else -0.01) for i in range(15)
+        ]
+        for p, pb, pc in zip(base_prices, corr_prices, indep_prices):
+            rm.record_price(test_ticker.symbol, p)
+            rm.record_price(ticker_b.symbol, pb)
+            rm.record_price(ticker_c.symbol, pc)
+
+        assert rm.get_correlation(test_ticker.symbol, ticker_b.symbol) > 0.90
+
+        assert (
+            await rm.check_trade(
+                ticker_b, TradeSide.BUY, Decimal('1000'), Decimal('0.50')
+            )
+            is False
+        )
+        assert (
+            await rm.check_trade(
+                ticker_c, TradeSide.BUY, Decimal('1000'), Decimal('0.50')
+            )
+            is True
+        )
+
+    def test_record_price_invalidates_correlation_cache(self):
+        """New price observations must invalidate cached correlations immediately."""
+        pm = PositionManager()
+        md = MarketDataManager()
+        rm = CorrelationAwareRiskManager(pm, md)
+
+        # Phase 1: strongly positive co-movement
+        for i in range(12):
+            step = 0.02 if i % 2 == 0 else -0.02
+            rm.record_price('SYM_A', 0.50 + step)
+            rm.record_price('SYM_B', 0.50 + step)
+
+        corr_before = rm.get_correlation('SYM_A', 'SYM_B')
+        assert corr_before > 0.99
+        assert ('SYM_A', 'SYM_B') in rm._corr_cache
+
+        # Phase 2: immediately reverse SYM_B moves -> cache invalidated & corr flips
+        for i in range(12):
+            step = 0.03 if i % 2 == 0 else -0.03
+            rm.record_price('SYM_A', 0.50 + step)
+            rm.record_price('SYM_B', 0.50 - step)
+
+        assert ('SYM_A', 'SYM_B') not in rm._corr_cache
+        corr_after = rm.get_correlation('SYM_A', 'SYM_B')
+        assert corr_after < -0.50
