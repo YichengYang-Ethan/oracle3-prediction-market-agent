@@ -100,6 +100,9 @@ class CorrelationAwareRiskManager(StandardRiskManager):
         """
         self._price_history[symbol].append(price)
         self._last_update[symbol] = time.time()
+        for key in [k for k in self._corr_cache if symbol in k]:
+            self._corr_cache.pop(key, None)
+            self._corr_cache_time.pop(key, None)
 
     async def check_trade(
         self,
@@ -133,17 +136,21 @@ class CorrelationAwareRiskManager(StandardRiskManager):
             )
             return False
 
-        # Concentration check
-        raw_exposure = self._compute_raw_exposure(ticker.symbol, trade_value)
-        if raw_exposure > 0:
-            concentration = eff_exposure / raw_exposure
-            if concentration > self._max_concentration:
-                logger.warning(
-                    'Correlation risk: concentration ratio %.2f exceeds limit %.2f',
-                    concentration,
-                    self._max_concentration,
-                )
-                return False
+        # Concentration check (only meaningful across multiple distinct positions;
+        # a single-position portfolio trivially has eff_exposure / raw_exposure == 1.0)
+        projected = self._projected_positions(ticker.symbol, trade_value)
+        active_positions = sum(1 for v in projected.values() if v > 0)
+        if active_positions >= 2:
+            raw_exposure = self._compute_raw_exposure(ticker.symbol, trade_value)
+            if raw_exposure > 0:
+                concentration = eff_exposure / raw_exposure
+                if concentration > self._max_concentration:
+                    logger.warning(
+                        'Correlation risk: concentration ratio %.2f exceeds limit %.2f',
+                        concentration,
+                        self._max_concentration,
+                    )
+                    return False
 
         return True
 
@@ -237,6 +244,16 @@ class CorrelationAwareRiskManager(StandardRiskManager):
 
     # ── Effective exposure ────────────────────────────────────────────────
 
+    def _projected_positions(
+        self,
+        new_symbol: str,
+        new_value: float,
+    ) -> dict[str, float]:
+        """Position values by symbol including the proposed new trade."""
+        positions = self._get_position_values()
+        positions[new_symbol] = positions.get(new_symbol, 0.0) + new_value
+        return positions
+
     def _compute_effective_exposure(
         self,
         new_symbol: str,
@@ -246,8 +263,7 @@ class CorrelationAwareRiskManager(StandardRiskManager):
 
         Uses: E_eff = sqrt(sum_i sum_j w_i * w_j * rho_ij)
         """
-        positions = self._get_position_values()
-        positions[new_symbol] = positions.get(new_symbol, 0.0) + new_value
+        positions = self._projected_positions(new_symbol, new_value)
 
         symbols = list(positions.keys())
         n = len(symbols)
@@ -273,8 +289,7 @@ class CorrelationAwareRiskManager(StandardRiskManager):
         new_value: float,
     ) -> float:
         """Sum of absolute position values (no correlation adjustment)."""
-        positions = self._get_position_values()
-        positions[new_symbol] = positions.get(new_symbol, 0.0) + new_value
+        positions = self._projected_positions(new_symbol, new_value)
         return sum(abs(v) for v in positions.values())
 
     def _get_position_values(self) -> dict[str, float]:
