@@ -18,6 +18,7 @@ from oracle3.strategy.contrib.coint_spread_strategy import CointSpreadStrategy
 from oracle3.strategy.contrib.lead_lag_strategy import LeadLagStrategy
 from oracle3.ticker.ticker import CashTicker, PolyMarketTicker
 from oracle3.trader.paper_trader import PaperTrader
+from oracle3.trader.types import OrderFailureReason, PlaceOrderResult, TradeSide
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -313,6 +314,183 @@ class TestCointSpreadPositionStateMachine:
             _price_event(ticker_b, Decimal('0.50')), trader
         )
         assert s._position_state == 'flat'
+
+    async def test_exit_does_not_liquidate_unrelated_positions(self):
+        """Exiting a spread must not touch unrelated markets or pre-existing holdings."""
+        ticker_a = _make_ticker('A', market_id='mkt_a', no_token_id='A_NO')
+        ticker_a_no = ticker_a.get_no_ticker()
+        ticker_b = _make_ticker('B', market_id='mkt_b', no_token_id='B_NO')
+        ticker_b_no = ticker_b.get_no_ticker()
+        unrelated = _make_ticker('OTHER', market_id='mkt_other')
+
+        s = CointSpreadStrategy(
+            market_id_a='mkt_a',
+            market_id_b='mkt_b',
+            warmup=10,
+            entry_mult=2.0,
+            exit_mult=0.5,
+            hedge_ratio=1.0,
+            cooldown_seconds=0.0,
+            trade_size=5.0,
+        )
+        trader = _make_trader()
+        # Seed asks so short_spread (buy A_NO at 0.20, buy B at 0.30) actually fills
+        _seed_order_book(trader, ticker_a, Decimal('0.45'), Decimal('0.55'))
+        _seed_order_book(trader, ticker_a_no, Decimal('0.15'), Decimal('0.18'))
+        _seed_order_book(trader, ticker_b, Decimal('0.25'), Decimal('0.28'))
+        _seed_order_book(trader, ticker_b_no, Decimal('0.45'), Decimal('0.55'))
+        _seed_order_book(trader, unrelated, Decimal('0.45'), Decimal('0.55'))
+
+        # Seed pre-existing holdings in an unrelated market, A YES, and B YES
+        trader.position_manager.update_position(
+            Position(unrelated, Decimal('25'), Decimal('0.50'), Decimal('0'))
+        )
+        trader.position_manager.update_position(
+            Position(ticker_a, Decimal('10'), Decimal('0.50'), Decimal('0'))
+        )
+        trader.position_manager.update_position(
+            Position(ticker_b, Decimal('3'), Decimal('0.50'), Decimal('0'))
+        )
+
+        for i in range(10):
+            noise = 0.005 * ((i % 3) - 1)
+            await s.process_event(
+                _price_event(ticker_a, Decimal(str(0.50 + noise))), trader
+            )
+            await s.process_event(_price_event(ticker_b, Decimal('0.50')), trader)
+
+        # Enter short_spread: buys 5 A_NO and 5 B YES (bringing B total to 8)
+        await s.process_event(_price_event(ticker_a, Decimal('0.80')), trader)
+        await s.process_event(_price_event(ticker_b, Decimal('0.30')), trader)
+        assert s._position_state == 'short_spread'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('5')
+        assert trader.position_manager.get_position(ticker_b).quantity == Decimal('8')
+
+        # Converge spread -> exit should close only the 5 A_NO and 5 B owned by strategy
+        await s.process_event(_price_event(ticker_a, Decimal('0.50')), trader)
+        await s.process_event(_price_event(ticker_b, Decimal('0.50')), trader)
+
+        assert s._position_state == 'flat'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('0')
+        assert trader.position_manager.get_position(ticker_b).quantity == Decimal('3')
+        assert trader.position_manager.get_position(unrelated).quantity == Decimal('25')
+        assert trader.position_manager.get_position(ticker_a).quantity == Decimal('10')
+
+    async def test_failed_exit_preserves_state_and_retries_remaining_legs(self):
+        """If any leg fails to exit, strategy must not reset to flat."""
+        ticker_a = _make_ticker('A', market_id='mkt_a', no_token_id='A_NO')
+        ticker_a_no = ticker_a.get_no_ticker()
+        ticker_b = _make_ticker('B', market_id='mkt_b', no_token_id='B_NO')
+        ticker_b_no = ticker_b.get_no_ticker()
+
+        s = CointSpreadStrategy(
+            market_id_a='mkt_a',
+            market_id_b='mkt_b',
+            warmup=10,
+            entry_mult=2.0,
+            exit_mult=0.5,
+            hedge_ratio=1.0,
+            cooldown_seconds=0.0,
+            trade_size=5.0,
+        )
+        trader = _make_trader()
+        _seed_order_book(trader, ticker_a, Decimal('0.45'), Decimal('0.55'))
+        _seed_order_book(trader, ticker_a_no, Decimal('0.15'), Decimal('0.18'))
+        _seed_order_book(trader, ticker_b, Decimal('0.25'), Decimal('0.28'))
+        _seed_order_book(trader, ticker_b_no, Decimal('0.45'), Decimal('0.55'))
+
+        for i in range(10):
+            noise = 0.005 * ((i % 3) - 1)
+            await s.process_event(
+                _price_event(ticker_a, Decimal(str(0.50 + noise))), trader
+            )
+            await s.process_event(_price_event(ticker_b, Decimal('0.50')), trader)
+
+        await s.process_event(_price_event(ticker_a, Decimal('0.80')), trader)
+        await s.process_event(_price_event(ticker_b, Decimal('0.30')), trader)
+        assert s._position_state == 'short_spread'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('5')
+        assert trader.position_manager.get_position(ticker_b).quantity == Decimal('5')
+
+        # Remove bids on A_NO so its exit fails while B succeeds
+        trader.market_data.order_books[ticker_a_no].update(
+            asks=[Level(price=Decimal('0.18'), size=Decimal('100'))],
+            bids=[],
+        )
+        await s._exit_position(trader, Decimal('0.01'))
+
+        # B was sold, A_NO failed -> must remain in short_spread
+        assert s._position_state == 'short_spread'
+        assert trader.position_manager.get_position(ticker_b).quantity == Decimal('0')
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('5')
+        assert s.get_decisions()[-1].executed is True
+
+        # Restore bids but reject the sell order -> executed=False and state stays short_spread
+        _seed_order_book(trader, ticker_a_no, Decimal('0.45'), Decimal('0.55'))
+        original_place = trader.place_order
+
+        async def _reject_sell(side, ticker, limit_price, quantity, client_order_id=None):
+            if side == TradeSide.SELL:
+                return PlaceOrderResult(failure_reason=OrderFailureReason.INVALID_ORDER)
+            return await original_place(side, ticker, limit_price, quantity, client_order_id)
+
+        trader.place_order = _reject_sell  # type: ignore[method-assign]
+        await s._exit_position(trader, Decimal('0.01'))
+        assert s._position_state == 'short_spread'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('5')
+        assert s.get_decisions()[-1].executed is False
+
+        # Raise exception during sell -> state still stays short_spread
+        async def _raise_sell(side, ticker, limit_price, quantity, client_order_id=None):
+            if side == TradeSide.SELL:
+                raise RuntimeError('transient venue failure')
+            return await original_place(side, ticker, limit_price, quantity, client_order_id)
+
+        trader.place_order = _raise_sell  # type: ignore[method-assign]
+        await s._exit_position(trader, Decimal('0.01'))
+        assert s._position_state == 'short_spread'
+        assert s.get_decisions()[-1].executed is False
+
+        # Restore normal execution -> retry closes only remaining A_NO and transitions to flat
+        trader.place_order = original_place  # type: ignore[method-assign]
+        await s._exit_position(trader, Decimal('0.01'))
+        assert s._position_state == 'flat'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('0')
+        assert s.get_decisions()[-1].executed is True
+
+    async def test_exit_fallback_filters_by_strategy_markets(self):
+        """Fallback exit without tracked entry map still scopes to configured markets."""
+        ticker_a = _make_ticker('A', market_id='mkt_a', no_token_id='A_NO')
+        ticker_a_no = ticker_a.get_no_ticker()
+        ticker_b = _make_ticker('B', market_id='mkt_b', no_token_id='B_NO')
+        ticker_b_no = ticker_b.get_no_ticker()
+        unrelated = _make_ticker('OTHER', market_id='mkt_other')
+
+        s = CointSpreadStrategy(
+            market_id_a='mkt_a',
+            market_id_b='mkt_b',
+            cooldown_seconds=0.0,
+        )
+        trader = _make_trader()
+        for t in [ticker_a, ticker_a_no, ticker_b, ticker_b_no, unrelated]:
+            _seed_order_book(trader, t, Decimal('0.45'), Decimal('0.55'))
+
+        for t, qty in [
+            (ticker_a_no, Decimal('5')),
+            (ticker_b, Decimal('5')),
+            (unrelated, Decimal('12')),
+        ]:
+            trader.position_manager.update_position(
+                Position(t, qty, Decimal('0.50'), Decimal('0'))
+            )
+
+        s._position_state = 'short_spread'
+        await s._exit_position(trader, Decimal('0.01'))
+
+        assert s._position_state == 'flat'
+        assert trader.position_manager.get_position(ticker_a_no).quantity == Decimal('0')
+        assert trader.position_manager.get_position(ticker_b).quantity == Decimal('0')
+        assert trader.position_manager.get_position(unrelated).quantity == Decimal('12')
 
 
 class TestCointSpreadPaused:
