@@ -389,6 +389,80 @@ class TestSizing:
         result = sizer.compute_size(est)
         assert result.trade_size == 0
 
+    def test_no_side_empirical_win_rate_uses_no_kelly_direction(self):
+        from decimal import Decimal
+
+        from oracle3.pricing.fair_value import FairValueEstimate
+        from oracle3.trading.sizing import ModelInformedSizer
+
+        sizer = ModelInformedSizer(
+            fee_rate=0.005,
+            max_kelly_fraction=0.30,
+            max_trade_size=Decimal('1000'),
+            available_capital=Decimal('1000'),
+        )
+        # Market overpriced (p_mkt=0.70 > fair_value=0.50) -> buy NO.
+        # Empirical YES win rate 0.55 < 0.70 confirms NO edge: (0.70 - 0.55) / 0.70.
+        est = FairValueEstimate(
+            market_price=0.70, fair_value=0.50, risk_premium=0.20,
+            mispricing_signal=0.20, lambda_base=0.17, lambda_adjusted=0.30,
+            confidence=0.8, category='default', volume_tier='medium',
+            is_premium_alpha_target=True,
+        )
+        confirmed = sizer.compute_size(est, win_rate=0.55)
+        expected_kelly = ((0.70 - 0.55) / 0.70) * 0.8
+        assert confirmed.side == 'NO'
+        assert confirmed.trade_size > 0
+        assert confirmed.kelly_fraction == pytest.approx(expected_kelly)
+
+        # Empirical YES win rate 0.80 > 0.70 contradicts buying NO -> zero size.
+        contradicted = sizer.compute_size(est, win_rate=0.80)
+        assert contradicted.trade_size == Decimal('0')
+
+    def test_yes_side_empirical_win_rate_uses_yes_kelly_denominator(self):
+        from decimal import Decimal
+
+        from oracle3.pricing.fair_value import FairValueEstimate
+        from oracle3.trading.sizing import ModelInformedSizer
+
+        sizer = ModelInformedSizer(
+            fee_rate=0.005,
+            max_kelly_fraction=0.30,
+            max_trade_size=Decimal('1000'),
+            available_capital=Decimal('1000'),
+        )
+        # Market underpriced (p_mkt=0.30 < fair_value=0.50) -> buy YES.
+        # Empirical YES Kelly: (win_rate - p_mkt) / (1 - p_mkt) = 0.05 / 0.70.
+        est = FairValueEstimate(
+            market_price=0.30, fair_value=0.50, risk_premium=-0.20,
+            mispricing_signal=-0.20, lambda_base=0.17, lambda_adjusted=-0.30,
+            confidence=0.8, category='default', volume_tier='medium',
+            is_premium_alpha_target=True,
+        )
+        result = sizer.compute_size(est, win_rate=0.35)
+        expected_kelly = ((0.35 - 0.30) / 0.70) * 0.8
+        assert result.side == 'YES'
+        assert result.trade_size > 0
+        assert result.kelly_fraction == pytest.approx(expected_kelly)
+
+    def test_zero_or_negative_available_capital_does_not_fallback(self):
+        from decimal import Decimal
+
+        from oracle3.pricing.fair_value import FairValueEstimate
+        from oracle3.trading.sizing import ModelInformedSizer
+
+        sizer = ModelInformedSizer(available_capital=Decimal('1000'))
+        est = FairValueEstimate(
+            market_price=0.55, fair_value=0.50, risk_premium=0.05,
+            mispricing_signal=0.05, lambda_base=0.17, lambda_adjusted=0.30,
+            confidence=0.8, category='default', volume_tier='medium',
+            is_premium_alpha_target=True,
+        )
+        for exhausted in (Decimal('0'), Decimal('-50')):
+            result = sizer.compute_size(est, available_capital=exhausted)
+            assert result.trade_size == Decimal('0')
+            assert result.side == 'NONE'
+
 
 class TestAllocator:
     """Test edge-weighted capital allocation."""

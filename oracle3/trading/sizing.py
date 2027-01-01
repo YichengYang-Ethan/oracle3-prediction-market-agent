@@ -114,7 +114,19 @@ class ModelInformedSizer:
         available_capital: override available capital
         win_rate: optional empirical win rate for Kelly blending
         """
-        capital = available_capital or self._capital
+        capital = self._capital if available_capital is None else available_capital
+        if capital <= 0:
+            return SizingResult(
+                trade_size=Decimal('0'),
+                kelly_fraction=0.0,
+                confidence_scale=estimate.confidence,
+                edge=0.0,
+                net_edge=0.0,
+                side='NONE',
+                reasoning=f'Available capital {capital} must be positive',
+                volume_tier=estimate.volume_tier,
+                is_alpha_target=estimate.is_premium_alpha_target,
+            )
 
         # Gate 1: volume tier
         if self._skip_vhv and estimate.volume_tier == 'very_high':
@@ -169,7 +181,9 @@ class ModelInformedSizer:
             p_model = estimate.fair_value
             p_market = estimate.market_price
             # Kelly for NO bet: (p_mkt - p*) / p_mkt after fees
-            kelly_raw = (p_market - p_model - fee_cost) / p_market if p_market > 0.01 else 0.0
+            kelly_raw = (
+                (p_market - p_model - fee_cost) / p_market if p_market > 0.01 else 0.0
+            )
         else:
             # Underpriced: buy YES
             side = 'YES'
@@ -181,7 +195,7 @@ class ModelInformedSizer:
 
         # Blend with empirical win rate if available
         if win_rate is not None and win_rate > 0:
-            empirical_kelly = (win_rate * (1 / p_market - 1) - (1 - win_rate)) if p_market > 0.01 else 0.0
+            empirical_kelly = self._empirical_kelly(side, p_market, win_rate)
             kelly_raw = min(kelly_raw, max(empirical_kelly, 0.0))
 
         # Cap Kelly fraction
@@ -216,3 +230,17 @@ class ModelInformedSizer:
     def update_capital(self, new_capital: Decimal) -> None:
         """Update available capital (e.g., after P&L changes)."""
         self._capital = new_capital
+
+    @staticmethod
+    def _empirical_kelly(side: str, p_market: float, win_rate: float) -> float:
+        """Kelly fraction from an empirical YES win rate for the chosen side.
+
+        Buying YES at ``p_market`` pays $1 with probability ``win_rate``, so
+        ``f* = (win_rate - p_market) / (1 - p_market)``. Buying NO at
+        ``1 - p_market`` pays $1 with probability ``1 - win_rate``, so
+        ``f* = (p_market - win_rate) / p_market``.
+        """
+        if side == 'NO':
+            return (p_market - win_rate) / p_market if p_market > 0.01 else 0.0
+        denom = 1.0 - p_market
+        return (win_rate - p_market) / denom if denom > 0.01 else 0.0
