@@ -178,8 +178,8 @@ class TradingEngine:
         self._last_prune_event: int = 0
         self._PRUNE_INTERVAL = 500
 
-        # [P1] Deferred news events: collected during market-event draining.
-        self._deferred_news: deque[NewsEvent] = deque(maxlen=500)
+        # [P1] Deferred non-market events: collected during market-event draining.
+        self._deferred_news: deque[Event] = deque(maxlen=500)
 
         # [D1] Data-flow pause flag: when True the event loop sleeps instead
         # of calling data_source.get_next_event().  Set by ControlServer.
@@ -572,14 +572,15 @@ class TradingEngine:
                         break
                     if peek is None:
                         break
-                    self._event_count += 1
                     if isinstance(peek, OrderBookEvent):
+                        self._event_count += 1
                         self.market_data.process_orderbook_event(peek)
                         drained += 1
                     elif isinstance(peek, PriceChangeEvent):
+                        self._event_count += 1
                         self.market_data.process_price_change_event(peek)
                         drained += 1
-                    elif isinstance(peek, NewsEvent):
+                    else:
                         # Put non-market events into a buffer to process later
                         self._deferred_news.append(peek)
                 if drained > 0:
