@@ -1,3 +1,4 @@
+import asyncio
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +12,7 @@ from oracle3.data.market_data_manager import MarketDataManager
 from oracle3.events.events import (
     Event,
     NewsEvent,
+    OnChainSignalEvent,
     OrderBookEvent,
     PriceChangeEvent,
 )
@@ -432,3 +434,75 @@ class TestTradingEngineWithRealStrategy:
 
         # Strategy should have recorded the last price
         assert test_ticker in strategy.last_prices
+
+
+class TestContinuousModeEventDraining:
+    @pytest.mark.asyncio
+    async def test_non_market_events_drained_before_news_are_preserved(
+        self,
+        paper_trader: PaperTrader,
+        test_ticker: PolyMarketTicker,
+    ):
+        """Events drained ahead of NewsEvent in continuous mode must not be dropped."""
+
+        class StoppingStrategy(Strategy):
+            def __init__(self, engine_ref: list[TradingEngine], expected: int):
+                self.events: list[Event] = []
+                self._engine_ref = engine_ref
+                self._expected = expected
+                self.ob_seen_on_first_news: bool = False
+
+            async def process_event(self, event: Event, trader: Trader) -> None:
+                if not self.events and isinstance(event, NewsEvent):
+                    ob = trader.market_data.order_books.get(test_ticker)
+                    self.ob_seen_on_first_news = (
+                        ob is not None and ob.best_bid is not None
+                    )
+                self.events.append(event)
+                if len(self.events) >= self._expected:
+                    self._engine_ref[0].request_stop()
+
+        ob_event = OrderBookEvent(
+            ticker=test_ticker,
+            price=Decimal('0.57'),
+            size=Decimal('200'),
+            size_delta=Decimal('200'),
+            side='bid',
+        )
+        signal_event = OnChainSignalEvent(
+            signal_type='whale_transfer',
+            wallet='0xabcdef1234567890',
+            amount=Decimal('50000'),
+            direction='bullish',
+            token='USDC',
+        )
+        events: list[Event] = [
+            NewsEvent(news='Breaking headline 1'),
+            ob_event,
+            signal_event,
+            NewsEvent(news='Breaking headline 2'),
+        ]
+
+        strategy = StoppingStrategy(engine_ref=[], expected=3)
+        engine = TradingEngine(
+            data_source=MockDataSource(events),
+            strategy=strategy,
+            trader=paper_trader,
+            continuous=True,
+        )
+        strategy._engine_ref.append(engine)
+
+        try:
+            await asyncio.wait_for(engine.start(), timeout=1.0)
+        except asyncio.TimeoutError:
+            await engine.stop()
+
+        assert strategy.ob_seen_on_first_news is True
+        assert [type(e) for e in strategy.events] == [
+            NewsEvent,
+            OnChainSignalEvent,
+            NewsEvent,
+        ]
+        assert strategy.events[1] is signal_event
+        assert strategy.events[2] is events[3]
+        assert engine._event_count == len(events)
