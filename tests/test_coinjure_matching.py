@@ -403,3 +403,79 @@ class TestTagMapping:
         m = _make_market(tags=['nba', 'NBA Basketball'])
         cat = categorize_poly(m)
         assert cat == 'sports_basketball'
+
+
+# ---------------------------------------------------------------------------
+# Change 7: Crypto threshold template direction, price normalization & bounds
+# ---------------------------------------------------------------------------
+
+
+class TestCryptoThresholdTemplate:
+    """Ensure crypto_price_threshold rejects opposite directions and canonicalizes prices."""
+
+    def test_opposite_directions_hard_rejected(self) -> None:
+        from coinjure.matching._template import match_template, template_score
+
+        poly_above = _make_market(
+            platform='polymarket',
+            title='Will Bitcoin be above $100,000 in 2026?',
+            market_id='poly-above',
+        )
+        kalshi_below = _make_market(
+            platform='kalshi',
+            title='Will BTC be below $100k in 2026?',
+            market_id='kalshi-below',
+            series_ticker='KXBTC',
+        )
+        poly_above.category = 'crypto_btc'
+        kalshi_below.category = 'crypto_btc'
+
+        m_poly = match_template(poly_above)
+        m_kalshi = match_template(kalshi_below)
+        assert m_poly is not None and m_kalshi is not None
+        assert template_score(m_poly, m_kalshi) == -1.0
+        assert _score_pair(poly_above, kalshi_below) is None
+
+        # Even when both titles match the verbless form, opposite directions reject.
+        m_over = match_template(_make_market(title='Will Bitcoin exceed $100,000?'))
+        m_under = match_template(_make_market(title='Will BTC under $100k?'))
+        assert m_over is not None and m_under is not None
+        assert template_score(m_over, m_under) == -1.0
+
+    def test_synonym_directions_match(self) -> None:
+        from coinjure.matching._template import match_template, template_score
+
+        m1 = match_template(_make_market(title='Will ETH exceed $3,500?'))
+        m2 = match_template(_make_market(title='Will Ethereum go over $3.5k?'))
+        m3 = match_template(_make_market(title='Will ETH drop below $3,500?'))
+        m4 = match_template(_make_market(title='Will Ethereum stay under $3500.00?'))
+
+        assert m1 is not None and m2 is not None
+        assert m3 is not None and m4 is not None
+        assert template_score(m1, m2) == 1.0
+        assert template_score(m3, m4) == 1.0
+        assert template_score(m1, m3) == -1.0
+
+    def test_equivalent_price_formats_canonicalize_identically(self) -> None:
+        from coinjure.matching._template import match_template, template_score
+
+        pairs = [
+            ('Will Bitcoin reach $100,000', 'Will BTC reach $100,000.00'),
+            ('Will Ethereum reach $1,500', 'Will ETH reach $1.5k'),
+            ('Will Bitcoin be above $100,500.00', 'Will BTC go over $100.5k'),
+            ('$100,000 Bitcoin', '$100k BTC'),
+        ]
+        for title_a, title_b in pairs:
+            ma = match_template(_make_market(title=title_a))
+            mb = match_template(_make_market(title=title_b))
+            assert ma is not None and mb is not None, (title_a, title_b)
+            assert template_score(ma, mb) == 1.0, (title_a, title_b, ma, mb)
+
+    def test_coin_names_respect_word_boundaries(self) -> None:
+        from coinjure.matching._template import match_template
+
+        assert match_template(_make_market(title='Will Elizabeth hit $100?')) is None
+        assert (
+            match_template(_make_market(title='Will Beth be above $100?')) is None
+        )
+

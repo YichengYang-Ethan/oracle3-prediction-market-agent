@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 from ._types import NormalizedMarket
 
@@ -60,20 +61,21 @@ _TEMPLATES: list[tuple[str, re.Pattern[str], list[str]]] = [
     (
         'crypto_price_threshold',
         re.compile(
-            r'(?:will\s+)?(?P<coin>bitcoin|btc|ethereum|eth|solana|sol|'
-            r'dogecoin|doge|xrp|cardano|ada)\s+'
-            r'(?:reach|hit|go\s+)?(?:above|below|over|under|exceed)?\s*'
-            r'\$?(?P<price>[\d,]+(?:\.\d+)?[kmb]?)',
+            r'\b(?:will\s+)?(?P<coin>bitcoin|btc|ethereum|eth|solana|sol|'
+            r'dogecoin|doge|xrp|cardano|ada)\b\s+'
+            r'(?:(?:price|reach|hit|go|be|close|trade|stay|fall|drop|dip)\s+)?'
+            r'(?:(?P<direction>above|below|over|under|exceed)\s+)?'
+            r'\$?(?P<price>\d[\d,]*(?:\.\d+)?[kmb]?)\b',
             re.IGNORECASE,
         ),
-        ['coin', 'price'],
+        ['coin', 'direction', 'price'],
     ),
     # 2b. Crypto price threshold (price first)
     (
         'crypto_price_threshold',
         re.compile(
-            r'\$(?P<price>[\d,]+(?:\.\d+)?[kmb]?)\s+'
-            r'(?P<coin>bitcoin|btc|ethereum|eth|solana|sol)',
+            r'\$(?P<price>\d[\d,]*(?:\.\d+)?[kmb]?)\b\s+'
+            r'(?P<coin>bitcoin|btc|ethereum|eth|solana|sol)\b',
             re.IGNORECASE,
         ),
         ['coin', 'price'],
@@ -151,26 +153,68 @@ _TEMPLATES: list[tuple[str, re.Pattern[str], list[str]]] = [
 
 
 _PARTY_MAP: dict[str, str] = {
-    'dem': 'democrat', 'dems': 'democrat', 'democrat': 'democrat',
+    'dem': 'democrat',
+    'dems': 'democrat',
+    'democrat': 'democrat',
     'democrats': 'democrat',
-    'rep': 'republican', 'reps': 'republican', 'republican': 'republican',
-    'republicans': 'republican', 'gop': 'republican',
+    'rep': 'republican',
+    'reps': 'republican',
+    'republican': 'republican',
+    'republicans': 'republican',
+    'gop': 'republican',
 }
 
 _COIN_MAP: dict[str, str] = {
-    'btc': 'bitcoin', 'eth': 'ethereum', 'sol': 'solana',
-    'doge': 'dogecoin', 'ada': 'cardano',
+    'btc': 'bitcoin',
+    'eth': 'ethereum',
+    'sol': 'solana',
+    'doge': 'dogecoin',
+    'ada': 'cardano',
 }
 
 _RACE_MAP: dict[str, str] = {'gubernatorial': 'governor', 'congressional': 'house'}
 
 _ACTION_MAP: dict[str, str] = {
-    'hike': 'raise', 'raise': 'raise', 'increase': 'raise',
-    'cut': 'cut', 'lower': 'cut', 'decrease': 'cut',
-    'hold': 'hold', 'pause': 'hold',
+    'hike': 'raise',
+    'raise': 'raise',
+    'increase': 'raise',
+    'cut': 'cut',
+    'lower': 'cut',
+    'decrease': 'cut',
+    'hold': 'hold',
+    'pause': 'hold',
+}
+
+_DIRECTION_MAP: dict[str, str] = {
+    'above': 'above',
+    'over': 'above',
+    'exceed': 'above',
+    'below': 'below',
+    'under': 'below',
 }
 
 _PRICE_SUFFIX: dict[str, int] = {'k': 1_000, 'm': 1_000_000, 'b': 1_000_000_000}
+
+
+def _normalize_price(value: str) -> str:
+    cleaned = value.strip().lower().replace(',', '')
+    for suffix, mult in _PRICE_SUFFIX.items():
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[:-1]
+            try:
+                amount = Decimal(cleaned) * mult
+            except InvalidOperation:
+                return value
+            if not amount.is_finite():
+                return value
+            return format(amount.normalize(), 'f')
+    try:
+        amount = Decimal(cleaned)
+    except InvalidOperation:
+        return value
+    if not amount.is_finite():
+        return value
+    return format(amount.normalize(), 'f')
 
 
 def _normalize_field(key: str, value: str) -> str:
@@ -184,11 +228,10 @@ def _normalize_field(key: str, value: str) -> str:
         return _RACE_MAP.get(v, v)
     if key == 'action':
         return _ACTION_MAP.get(v.replace('rate ', ''), v)
+    if key == 'direction':
+        return _DIRECTION_MAP.get(v, v)
     if key == 'price':
-        v = v.replace(',', '')
-        for suffix, mult in _PRICE_SUFFIX.items():
-            if v.endswith(suffix):
-                return str(int(float(v[:-1]) * mult))
+        return _normalize_price(value)
     return v
 
 
