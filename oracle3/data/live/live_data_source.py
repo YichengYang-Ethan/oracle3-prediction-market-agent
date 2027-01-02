@@ -120,6 +120,78 @@ class LivePolyMarketDataSource(DataSource):
         """Non-blocking order book fetch via thread pool."""
         return await asyncio.to_thread(self._fetch_order_book_sync, token_id)
 
+    @staticmethod
+    def _normalize_price(price: Decimal) -> Decimal:
+        """Canonicalize Decimal prices so equivalent formats share one key."""
+        normalized = price.normalize()
+        if normalized == 0:
+            return Decimal('0')
+        return Decimal(format(normalized, 'f'))
+
+    def _diff_order_book(
+        self,
+        token_id: str,
+        ticker: PolyMarketTicker,
+        order_book: Any,
+    ) -> list[OrderBookEvent]:
+        """Diff a full order-book snapshot against last_order_book_state."""
+        events: list[OrderBookEvent] = []
+        prefix = f'{token_id}:'
+        sides = (
+            ('bid', getattr(order_book, 'bids', None) or ()),
+            ('ask', getattr(order_book, 'asks', None) or ()),
+        )
+
+        for side_name, raw_levels in sides:
+            old_keys = {
+                k
+                for k in self.last_order_book_state
+                if k.startswith(prefix) and k.endswith(f':{side_name}')
+            }
+
+            current_levels: dict[Decimal, Decimal] = {}
+            for level in raw_levels:
+                price = self._normalize_price(Decimal(str(level.price)))
+                size = Decimal(str(level.size))
+                if size > 0:
+                    current_levels[price] = size
+                else:
+                    current_levels.pop(price, None)
+
+            seen_keys: set[str] = set()
+            for price, size in current_levels.items():
+                key = f'{token_id}:{price}:{side_name}'
+                seen_keys.add(key)
+                prev_size = self.last_order_book_state.get(key, Decimal('0'))
+                self.last_order_book_state[key] = size
+                size_delta = size - prev_size
+                if size_delta != 0:
+                    events.append(
+                        OrderBookEvent(
+                            ticker=ticker,
+                            price=price,
+                            size=size,
+                            size_delta=size_delta,
+                            side=side_name,
+                        )
+                    )
+
+            for stale_key in old_keys - seen_keys:
+                price_str = stale_key.rsplit(':', 2)[1]
+                prev_size = self.last_order_book_state.pop(stale_key, Decimal('0'))
+                if prev_size > 0:
+                    events.append(
+                        OrderBookEvent(
+                            ticker=ticker,
+                            price=Decimal(price_str),
+                            size=Decimal('0'),
+                            size_delta=-prev_size,
+                            side=side_name,
+                        )
+                    )
+
+        return events
+
     def _process_order_book_to_events(
         self,
         token_id: str,
@@ -129,7 +201,7 @@ class LivePolyMarketDataSource(DataSource):
         event_id: str = '',
         no_token_id: str = '',
     ) -> list[OrderBookEvent]:
-        events = []
+        events: list[OrderBookEvent] = []
 
         if not order_book:
             return events
@@ -145,56 +217,11 @@ class LivePolyMarketDataSource(DataSource):
         )
 
         # Only track tickers that have actual liquidity for refresh
-        if order_book.bids or order_book.asks:
+        if getattr(order_book, 'bids', None) or getattr(order_book, 'asks', None):
             self._known_tickers[token_id] = ticker
             self._last_refresh_time[token_id] = time.monotonic()
 
-        for bid in order_book.bids:
-            price = Decimal(bid.price)
-            size = Decimal(bid.size)
-
-            prev_size = Decimal('0')
-            prev_key = f'{token_id}:{bid.price}:bid'
-            if prev_key in self.last_order_book_state:
-                prev_size = self.last_order_book_state[prev_key]
-
-            size_delta = size - prev_size
-
-            self.last_order_book_state[prev_key] = size
-
-            if size_delta != 0:
-                event = OrderBookEvent(
-                    ticker=ticker,
-                    price=price,
-                    size=size,
-                    size_delta=size_delta,
-                    side='bid',
-                )
-                events.append(event)
-
-        for ask in order_book.asks:
-            price = Decimal(ask.price)
-            size = Decimal(ask.size)
-
-            prev_size = Decimal('0')
-            prev_key = f'{token_id}:{ask.price}:ask'
-            if prev_key in self.last_order_book_state:
-                prev_size = self.last_order_book_state[prev_key]
-
-            size_delta = size - prev_size
-
-            self.last_order_book_state[prev_key] = size
-
-            if size_delta != 0:
-                event = OrderBookEvent(
-                    ticker=ticker,
-                    price=price,
-                    size=size,
-                    size_delta=size_delta,
-                    side='ask',
-                )
-                events.append(event)
-
+        events = self._diff_order_book(token_id, ticker, order_book)
         return events
 
     async def _poll_data(self) -> None:
@@ -340,85 +367,29 @@ class LivePolyMarketDataSource(DataSource):
         order_book: Any,
     ) -> None:
         """Process a fetched order book: emit events for changed/stale levels."""
-        # --- Full snapshot: clear stale levels for this token ---
-        old_bid_keys = {
-            k
-            for k in self.last_order_book_state
-            if k.startswith(f'{token_id}:') and k.endswith(':bid')
-        }
-        old_ask_keys = {
-            k
-            for k in self.last_order_book_state
-            if k.startswith(f'{token_id}:') and k.endswith(':ask')
-        }
-
-        seen_bid_keys: set[str] = set()
-        for bid in order_book.bids:
-            price = Decimal(bid.price)
-            size = Decimal(bid.size)
-            key = f'{token_id}:{bid.price}:bid'
-            seen_bid_keys.add(key)
-            prev_size = self.last_order_book_state.get(key, Decimal('0'))
-            self.last_order_book_state[key] = size
-            if size != prev_size:
-                await self.event_queue.put(
-                    OrderBookEvent(
-                        ticker=ticker,
-                        price=price,
-                        size=size,
-                        size_delta=size - prev_size,
-                        side='bid',
-                    )
-                )
-
-        seen_ask_keys: set[str] = set()
-        for ask in order_book.asks:
-            price = Decimal(ask.price)
-            size = Decimal(ask.size)
-            key = f'{token_id}:{ask.price}:ask'
-            seen_ask_keys.add(key)
-            prev_size = self.last_order_book_state.get(key, Decimal('0'))
-            self.last_order_book_state[key] = size
-            if size != prev_size:
-                await self.event_queue.put(
-                    OrderBookEvent(
-                        ticker=ticker,
-                        price=price,
-                        size=size,
-                        size_delta=size - prev_size,
-                        side='ask',
-                    )
-                )
-
-        # Remove levels that disappeared from the real order book
-        for stale_key in old_bid_keys - seen_bid_keys:
-            price_str = stale_key.split(':')[1]
-            prev_size = self.last_order_book_state.pop(stale_key, Decimal('0'))
-            if prev_size > 0:
-                await self.event_queue.put(
-                    OrderBookEvent(
-                        ticker=ticker,
-                        price=Decimal(price_str),
-                        size=Decimal('0'),
-                        size_delta=-prev_size,
-                        side='bid',
-                    )
-                )
-        for stale_key in old_ask_keys - seen_ask_keys:
-            price_str = stale_key.split(':')[1]
-            prev_size = self.last_order_book_state.pop(stale_key, Decimal('0'))
-            if prev_size > 0:
-                await self.event_queue.put(
-                    OrderBookEvent(
-                        ticker=ticker,
-                        price=Decimal(price_str),
-                        size=Decimal('0'),
-                        size_delta=-prev_size,
-                        side='ask',
-                    )
-                )
+        events = self._diff_order_book(token_id, ticker, order_book)
+        for event in events:
+            await self.event_queue.put(event)
 
         self._last_refresh_time[token_id] = time.monotonic()
+
+    def _select_non_priority_batch(
+        self,
+        non_priority: list[tuple[str, PolyMarketTicker]],
+        batch_size: int = 20,
+    ) -> list[tuple[str, PolyMarketTicker]]:
+        """Select a duplicate-free rotating batch and advance _refresh_offset."""
+        total = len(non_priority)
+        effective_batch = min(batch_size, total)
+        start = self._refresh_offset % total
+        end = start + effective_batch
+        if end <= total:
+            batch = non_priority[start:end]
+        else:
+            overflow = end - total
+            batch = non_priority[start:] + non_priority[:overflow]
+        self._refresh_offset = (start + effective_batch) % total
+        return batch
 
     async def _refresh_loop(self) -> None:
         """Periodically re-fetch order books for position tokens.
@@ -451,20 +422,14 @@ class LivePolyMarketDataSource(DataSource):
                 if tid not in self._priority_tokens
             ]
             if non_priority:
-                batch_size = 20
-                start = self._refresh_offset % len(non_priority)
-                batch = non_priority[start : start + batch_size]
-                if len(batch) < batch_size:
-                    batch.extend(non_priority[: batch_size - len(batch)])
-                self._refresh_offset += batch_size
-                refresh_ids.extend(batch)
+                refresh_ids.extend(self._select_non_priority_batch(non_priority))
 
             # Clean up last_order_book_state for tokens no longer tracked
             tracked_token_ids = set(self._known_tickers.keys())
             stale_state_keys = [
                 k
                 for k in self.last_order_book_state
-                if k.split(':')[0] not in tracked_token_ids
+                if k.rsplit(':', 2)[0] not in tracked_token_ids
             ]
             for k in stale_state_keys:
                 del self.last_order_book_state[k]
