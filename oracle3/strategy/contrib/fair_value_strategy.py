@@ -127,6 +127,8 @@ class FairValueStrategy(QuantStrategy):
         self._positions: dict[str, str] = defaultdict(lambda: _FLAT)
         self._entry_times: dict[str, float] = {}
         self._entry_estimates: dict[str, FairValueEstimate] = {}
+        self._entry_quantities: dict[str, Decimal] = {}
+        self._entry_tickers: dict[str, Ticker] = {}
         self._last_trade: dict[str, float] = defaultdict(float)
 
     async def process_event(self, event: Event, trader: Trader) -> None:
@@ -175,6 +177,15 @@ class FairValueStrategy(QuantStrategy):
             if net_edge >= self._min_edge:
                 await self._enter(symbol, ticker, trader, estimate, now)
 
+    @staticmethod
+    def _extract_filled_quantity(result: object, requested_qty: Decimal) -> Decimal:
+        order = getattr(result, 'order', None)
+        if order is not None:
+            filled = getattr(order, 'filled_quantity', None)
+            if isinstance(filled, Decimal) and filled.is_finite() and filled > 0:
+                return min(filled, requested_qty)
+        return requested_qty
+
     async def _enter(
         self, symbol: str, ticker: Ticker, trader: Trader,
         estimate: FairValueEstimate, now: float,
@@ -185,27 +196,71 @@ class FairValueStrategy(QuantStrategy):
         size = self._base_size * Decimal(str(max(kelly_capped, 0.01)))
         size = min(size, Decimal('100'))
 
+        yes_price = Decimal(str(estimate.market_price))
         if estimate.risk_premium > 0:
             side = TradeSide.BUY
             no_ticker = getattr(ticker, 'get_no_ticker', lambda: None)()
-            trade_ticker = no_ticker or ticker
             action = 'BUY_NO'
             new_state = _LONG_NO
+            if no_ticker is None:
+                self.record_decision(
+                    ticker_name=symbol,
+                    action=action,
+                    executed=False,
+                    confidence=estimate.confidence,
+                    reasoning=(
+                        f'Skipped BUY_NO: no NO ticker available '
+                        f'(fv={estimate.fair_value:.3f} mkt={estimate.market_price:.3f} '
+                        f'prem={estimate.risk_premium:.4f})'
+                    ),
+                    signal_values={
+                        'fair_value': estimate.fair_value,
+                        'market_price': estimate.market_price,
+                        'risk_premium': estimate.risk_premium,
+                        'lambda': estimate.lambda_adjusted,
+                        'kelly': kelly_capped,
+                        'confidence': estimate.confidence,
+                    },
+                )
+                return
+            trade_ticker: Ticker = no_ticker
+            price_dec = Decimal('1') - yes_price
         else:
             side = TradeSide.BUY
             trade_ticker = ticker
             action = 'BUY_YES'
             new_state = _LONG_YES
+            price_dec = yes_price
 
-        price_dec = Decimal(str(estimate.market_price))
+        if not price_dec.is_finite() or price_dec <= 0 or price_dec >= 1:
+            self.record_decision(
+                ticker_name=symbol,
+                action=action,
+                executed=False,
+                confidence=estimate.confidence,
+                reasoning=f'Skipped {action}: invalid limit price {price_dec}',
+                signal_values={
+                    'fair_value': estimate.fair_value,
+                    'market_price': estimate.market_price,
+                    'risk_premium': estimate.risk_premium,
+                    'lambda': estimate.lambda_adjusted,
+                    'kelly': kelly_capped,
+                    'confidence': estimate.confidence,
+                },
+            )
+            return
+
         qty = size / max(price_dec, Decimal('0.01'))
         result = await trader.place_order(side, trade_ticker, price_dec, qty)
-        executed = result.executed
+        executed = bool(result.executed)
 
         if executed:
+            filled_qty = self._extract_filled_quantity(result, qty)
             self._positions[symbol] = new_state
             self._entry_times[symbol] = now
             self._entry_estimates[symbol] = estimate
+            self._entry_quantities[symbol] = filled_qty
+            self._entry_tickers[symbol] = trade_ticker
             self._last_trade[symbol] = now
 
         self.record_decision(
@@ -231,22 +286,62 @@ class FairValueStrategy(QuantStrategy):
         estimate: FairValueEstimate, now: float,
     ) -> None:
         state = self._positions[symbol]
-        if state == _LONG_NO:
-            no_ticker = getattr(ticker, 'get_no_ticker', lambda: None)()
-            trade_ticker = no_ticker or ticker
-        else:
-            trade_ticker = ticker
+        yes_price = Decimal(str(estimate.market_price))
 
-        price_dec = Decimal(str(estimate.market_price))
-        qty = self._base_size / max(price_dec, Decimal('0.01'))
+        if state == _LONG_NO:
+            trade_ticker = self._entry_tickers.get(symbol) or getattr(
+                ticker, 'get_no_ticker', lambda: None
+            )()
+            price_dec = Decimal('1') - yes_price
+            if trade_ticker is None:
+                self.record_decision(
+                    ticker_name=symbol,
+                    action=f'CLOSE_{state.upper()}',
+                    executed=False,
+                    confidence=estimate.confidence,
+                    reasoning=(
+                        f'Exit skipped: NO ticker unavailable '
+                        f'(prem={estimate.risk_premium:.4f})'
+                    ),
+                    signal_values={'risk_premium': estimate.risk_premium},
+                )
+                return
+        else:
+            trade_ticker = self._entry_tickers.get(symbol) or ticker
+            price_dec = yes_price
+
+        if not price_dec.is_finite() or price_dec <= 0 or price_dec >= 1:
+            self.record_decision(
+                ticker_name=symbol,
+                action=f'CLOSE_{state.upper()}',
+                executed=False,
+                confidence=estimate.confidence,
+                reasoning=f'Exit skipped: invalid limit price {price_dec}',
+                signal_values={'risk_premium': estimate.risk_premium},
+            )
+            return
+
+        tracked_qty = self._entry_quantities.get(symbol)
+        if tracked_qty is not None and tracked_qty > 0:
+            qty = tracked_qty
+        else:
+            qty = self._base_size / max(price_dec, Decimal('0.01'))
+
         result = await trader.place_order(TradeSide.SELL, trade_ticker, price_dec, qty)
-        executed = result.executed
+        executed = bool(result.executed)
 
         if executed:
-            self._positions[symbol] = _FLAT
-            self._entry_times.pop(symbol, None)
-            self._entry_estimates.pop(symbol, None)
-            self._last_trade[symbol] = now
+            closed_qty = self._extract_filled_quantity(result, qty)
+            remaining_qty = qty - closed_qty
+            if remaining_qty > 0:
+                self._entry_quantities[symbol] = remaining_qty
+            else:
+                self._positions[symbol] = _FLAT
+                self._entry_times.pop(symbol, None)
+                self._entry_estimates.pop(symbol, None)
+                self._entry_quantities.pop(symbol, None)
+                self._entry_tickers.pop(symbol, None)
+                self._last_trade[symbol] = now
 
         self.record_decision(
             ticker_name=symbol, action=f'CLOSE_{state.upper()}', executed=executed,
