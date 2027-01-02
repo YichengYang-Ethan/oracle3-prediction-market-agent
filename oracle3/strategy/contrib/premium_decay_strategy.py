@@ -144,6 +144,8 @@ class PremiumDecayStrategy(QuantStrategy):
         self._entry_times: dict[str, float] = {}
         self._entry_premiums: dict[str, float] = {}
         self._entry_taus: dict[str, float] = {}
+        self._entry_quantities: dict[str, Decimal] = {}
+        self._entry_tickers: dict[str, Ticker] = {}
         self._last_trade: dict[str, float] = defaultdict(float)
 
         # Metadata: maps ticker_symbol -> estimated tau
@@ -277,6 +279,42 @@ class PremiumDecayStrategy(QuantStrategy):
 
         return ''
 
+    @staticmethod
+    def _extract_filled_quantity(result: object, requested_qty: Decimal) -> Decimal:
+        order = getattr(result, 'order', None)
+        if order is not None:
+            filled = getattr(order, 'filled_quantity', None)
+            if isinstance(filled, Decimal) and filled.is_finite() and filled > 0:
+                return min(filled, requested_qty)
+        return requested_qty
+
+    @staticmethod
+    def _is_valid_price(price: Decimal) -> bool:
+        return price.is_finite() and Decimal('0') < price < Decimal('1')
+
+    def _resolve_no_ticker(self, symbol: str, ticker: Ticker) -> Ticker | None:
+        return self._entry_tickers.get(symbol) or getattr(
+            ticker, 'get_no_ticker', lambda: None
+        )()
+
+    def _record_skipped_decision(
+        self,
+        *,
+        symbol: str,
+        action: str,
+        reasoning: str,
+        estimate: FairValueEstimate,
+        signal_values: dict[str, float],
+    ) -> None:
+        self.record_decision(
+            ticker_name=symbol,
+            action=action,
+            executed=False,
+            reasoning=reasoning,
+            confidence=estimate.confidence,
+            signal_values=signal_values,
+        )
+
     async def _enter_position(
         self,
         symbol: str,
@@ -288,18 +326,49 @@ class PremiumDecayStrategy(QuantStrategy):
     ) -> None:
         """Enter a premium decay position (buy NO = short risk)."""
         no_ticker = getattr(ticker, 'get_no_ticker', lambda: None)()
-        trade_ticker = no_ticker if no_ticker is not None else ticker
+        no_price = Decimal('1') - Decimal(str(estimate.market_price))
+        entry_signals = {
+            'risk_premium': estimate.risk_premium,
+            'fair_value': estimate.fair_value,
+            'market_price': estimate.market_price,
+            'tau': tau,
+            'lambda': estimate.lambda_adjusted,
+        }
 
-        price_dec = Decimal(str(estimate.market_price))
-        qty = self._trade_size / max(price_dec, Decimal('0.01'))
+        if no_ticker is None:
+            self._record_skipped_decision(
+                symbol=symbol,
+                action='BUY_NO',
+                reasoning=(
+                    f'Skipped premium decay entry: NO ticker unavailable '
+                    f'(premium={estimate.risk_premium:.4f}, tau={tau:.2f})'
+                ),
+                estimate=estimate,
+                signal_values=entry_signals,
+            )
+            return
 
-        result = await trader.place_order(TradeSide.BUY, trade_ticker, price_dec, qty)
-        executed = result.executed
+        if not self._is_valid_price(no_price):
+            self._record_skipped_decision(
+                symbol=symbol,
+                action='BUY_NO',
+                reasoning=f'Skipped premium decay entry: invalid NO price {no_price}',
+                estimate=estimate,
+                signal_values=entry_signals,
+            )
+            return
+
+        qty = self._trade_size / max(no_price, Decimal('0.01'))
+        result = await trader.place_order(TradeSide.BUY, no_ticker, no_price, qty)
+        executed = bool(result.executed)
         if executed:
+            filled_qty = self._extract_filled_quantity(result, qty)
             self._positions[symbol] = _DECAY_LONG
             self._entry_times[symbol] = now
             self._entry_premiums[symbol] = estimate.risk_premium
             self._entry_taus[symbol] = tau
+            self._entry_quantities[symbol] = filled_qty
+            self._entry_tickers[symbol] = no_ticker
             self._last_trade[symbol] = now
 
         self.record_decision(
@@ -312,13 +381,7 @@ class PremiumDecayStrategy(QuantStrategy):
                 f'mkt={estimate.market_price:.3f}, lambda={estimate.lambda_adjusted:.4f}'
             ),
             confidence=estimate.confidence,
-            signal_values={
-                'risk_premium': estimate.risk_premium,
-                'fair_value': estimate.fair_value,
-                'market_price': estimate.market_price,
-                'tau': tau,
-                'lambda': estimate.lambda_adjusted,
-            },
+            signal_values=entry_signals,
         )
 
     async def _exit_position(
@@ -332,33 +395,66 @@ class PremiumDecayStrategy(QuantStrategy):
         reason: str,
     ) -> None:
         """Exit a premium decay position."""
-        no_ticker = getattr(ticker, 'get_no_ticker', lambda: None)()
-        trade_ticker = no_ticker if no_ticker is not None else ticker
+        entry_premium = self._entry_premiums.get(symbol, 0.0)
+        entry_tau = self._entry_taus.get(symbol, 1.0)
+        exit_signals = {
+            'risk_premium': estimate.risk_premium,
+            'entry_premium': entry_premium,
+            'tau': tau,
+            'exit_reason': hash(reason) % 100,  # numeric encoding for signal_values
+        }
 
-        price_dec = Decimal(str(estimate.market_price))
-        qty = self._trade_size / max(price_dec, Decimal('0.01'))
-
-        result = await trader.place_order(TradeSide.SELL, trade_ticker, price_dec, qty)
-        executed = result.executed
-        if executed:
-            self._positions[symbol] = _FLAT
-            entry_premium = self._entry_premiums.pop(symbol, 0.0)
-            entry_tau = self._entry_taus.pop(symbol, 1.0)
-            self._entry_times.pop(symbol, None)
-            self._last_trade[symbol] = now
-
-            premium_captured = entry_premium - estimate.risk_premium
-            logger.info(
-                'Premium decay exit [%s]: captured=%.4f (entry=%.4f -> exit=%.4f), '
-                'tau: %.2f -> %.2f, reason=%s',
-                symbol,
-                premium_captured,
-                entry_premium,
-                estimate.risk_premium,
-                entry_tau,
-                tau,
-                reason,
+        trade_ticker = self._resolve_no_ticker(symbol, ticker)
+        no_price = Decimal('1') - Decimal(str(estimate.market_price))
+        if trade_ticker is None or not self._is_valid_price(no_price):
+            skip_detail = (
+                'NO ticker unavailable'
+                if trade_ticker is None
+                else f'invalid NO price {no_price}'
             )
+            self._record_skipped_decision(
+                symbol=symbol,
+                action='CLOSE_DECAY_LONG',
+                reasoning=f'Exit skipped ({reason}): {skip_detail}',
+                estimate=estimate,
+                signal_values=exit_signals,
+            )
+            return
+
+        tracked_qty = self._entry_quantities.get(symbol)
+        if tracked_qty is not None and tracked_qty > 0:
+            qty = tracked_qty
+        else:
+            qty = self._trade_size / max(no_price, Decimal('0.01'))
+
+        result = await trader.place_order(TradeSide.SELL, trade_ticker, no_price, qty)
+        executed = bool(result.executed)
+        if executed:
+            closed_qty = self._extract_filled_quantity(result, qty)
+            remaining_qty = qty - closed_qty
+            self._last_trade[symbol] = now
+            if remaining_qty > 0:
+                self._entry_quantities[symbol] = remaining_qty
+            else:
+                self._positions[symbol] = _FLAT
+                self._entry_quantities.pop(symbol, None)
+                self._entry_tickers.pop(symbol, None)
+                self._entry_premiums.pop(symbol, 0.0)
+                self._entry_taus.pop(symbol, 1.0)
+                self._entry_times.pop(symbol, None)
+
+                premium_captured = entry_premium - estimate.risk_premium
+                logger.info(
+                    'Premium decay exit [%s]: captured=%.4f (entry=%.4f -> exit=%.4f), '
+                    'tau: %.2f -> %.2f, reason=%s',
+                    symbol,
+                    premium_captured,
+                    entry_premium,
+                    estimate.risk_premium,
+                    entry_tau,
+                    tau,
+                    reason,
+                )
 
         self.record_decision(
             ticker_name=symbol,
@@ -366,12 +462,7 @@ class PremiumDecayStrategy(QuantStrategy):
             executed=executed,
             reasoning=f'Exit ({reason}): premium={estimate.risk_premium:.4f}, tau={tau:.2f}',
             confidence=estimate.confidence,
-            signal_values={
-                'risk_premium': estimate.risk_premium,
-                'entry_premium': self._entry_premiums.get(symbol, 0.0),
-                'tau': tau,
-                'exit_reason': hash(reason) % 100,  # numeric encoding for signal_values
-            },
+            signal_values=exit_signals,
         )
 
     # ── Helpers ───────────────────────────────────────────────────────────
